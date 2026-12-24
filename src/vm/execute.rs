@@ -694,6 +694,7 @@ impl LuaState {
         let saved_pc = self.call_stack[self.ci].saved_pc;
         let _ = saved_pc; // used for restoration in poscall
 
+        let overridden = taint_override.is_some();
         let closure_taint = match taint_override {
             Some(taint) => taint,
             // A closure with no stamp runs under its caller's taint, as in the
@@ -701,6 +702,17 @@ impl LuaState {
             // securecall suspends the whole chain, so it still runs secure.
             None => crate::stdlib::taint::closure_taint(self, closure_ref)
                 .or_else(|| self.call_stack[self.ci].taint.clone()),
+        };
+        // Where the taint came from, for refusals: the caller's read when carried, else this closure's own stamp.
+        let taint_read = match (&closure_taint, overridden) {
+            (None, _) | (_, true) => None,
+            (Some(stamp), false) => {
+                if crate::stdlib::taint::closure_taint(self, closure_ref).is_some() {
+                    Some(format!("call of a function stamped {stamp}"))
+                } else {
+                    self.call_stack[self.ci].taint_read.clone()
+                }
+            }
         };
         let closure = self
             .gc
@@ -744,6 +756,7 @@ impl LuaState {
                 let mut ci = CallInfo::new(func_idx, new_base, ci_top, num_results);
                 ci.is_lua = true;
                 ci.taint = closure_taint;
+                ci.taint_read = taint_read;
                 self.push_ci(ci);
                 self.base = new_base;
 
@@ -767,6 +780,7 @@ impl LuaState {
                 let ci_top = self.top + LUA_MINSTACK;
                 let mut ci = CallInfo::new(func_idx, func_idx + 1, ci_top, num_results);
                 ci.taint = closure_taint;
+                ci.taint_read = taint_read;
                 self.push_ci(ci);
                 self.base = func_idx + 1;
 

@@ -199,6 +199,19 @@ fn resolve_stack_level_raw(
     }
 }
 
+/// `source:line` of a Lua frame, for naming where something happened.
+pub(crate) fn frame_place(state: &LuaState, ci_idx: usize) -> String {
+    let func_val = state.stack_get(state.call_stack[ci_idx].func);
+    let source = match func_val {
+        Val::Function(r) => match state.gc.closures.get(r) {
+            Some(Closure::Lua(lcl)) => lcl.proto.short_source.clone(),
+            _ => "[C]".to_string(),
+        },
+        _ => "?".to_string(),
+    };
+    format!("{source}:{}", current_line(state, ci_idx))
+}
+
 /// Gets the current line from a Lua `CallInfo`.
 pub(crate) fn current_line(state: &LuaState, ci_idx: usize) -> i32 {
     let ci = &state.call_stack[ci_idx];

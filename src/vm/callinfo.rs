@@ -60,6 +60,9 @@ pub struct CallInfo {
     /// When tainted code sets a variable, the variable inherits this taint.
     /// Used by `issecure()`, `issecurevariable()`, and `securecall()`.
     pub taint: Option<String>,
+    /// How the frame first became tainted by a read: the slot read, who wrote it and where it was read. Carried to
+    /// the frames a tainted frame calls, so a refusal deep in Blizzard code can name the read that caused it.
+    pub taint_read: Option<String>,
 }
 
 impl CallInfo {
@@ -78,6 +81,7 @@ impl CallInfo {
             tail_calls: 0,
             is_lua: false,
             taint: None,
+            taint_read: None,
         }
     }
 }

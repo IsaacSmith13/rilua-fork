@@ -451,7 +451,21 @@ pub(crate) fn propagate_slot_read_taint(state: &mut LuaState, table_ref: GcRef<T
         ResolvedKey::Other => None,
     };
     if let Some(taint) = taint {
-        state.call_stack[state.ci].taint = Some(taint.to_string());
+        let taint = taint.to_string();
+        let ci = state.ci;
+        let key_text = match key {
+            Val::Str(r) => state
+                .gc
+                .string_arena
+                .get(r)
+                .map_or_else(String::new, |s| String::from_utf8_lossy(s.data()).into_owned()),
+            Val::Num(n) => n.to_string(),
+            _ => String::new(),
+        };
+        let place = crate::stdlib::debug::frame_place(state, ci);
+        let frame = &mut state.call_stack[ci];
+        frame.taint = Some(taint.clone());
+        frame.taint_read = Some(format!("read of '{key_text}' written by {taint} at {place}"));
     }
 }
 
