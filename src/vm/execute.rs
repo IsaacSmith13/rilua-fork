@@ -696,7 +696,11 @@ impl LuaState {
 
         let closure_taint = match taint_override {
             Some(taint) => taint,
-            None => crate::stdlib::taint::closure_taint(self, closure_ref),
+            // A closure with no stamp runs under its caller's taint, as in the
+            // client: taint belongs to the execution, not only to the closure.
+            // securecall suspends the whole chain, so it still runs secure.
+            None => crate::stdlib::taint::closure_taint(self, closure_ref)
+                .or_else(|| self.call_stack[self.ci].taint.clone()),
         };
         let closure = self
             .gc
