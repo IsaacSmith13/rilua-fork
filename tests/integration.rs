@@ -3286,6 +3286,18 @@ fn debug_getinfo_what_n() {
 }
 
 #[test]
+fn debug_getinfo_names_frames_of_a_passed_thread() {
+    let (stdout, _, code) = run_rilua(
+        "local function waiting_in_thread() coroutine.yield() end \
+         local co = coroutine.create(function() waiting_in_thread() end) \
+         coroutine.resume(co) \
+         print(debug.getinfo(co, 1, 'n').name)",
+    );
+    assert_eq!(code, 0);
+    assert_eq!(stdout, "waiting_in_thread\n");
+}
+
+#[test]
 fn debug_getinfo_invalid_level() {
     let (stdout, _, code) = run_rilua("print(debug.getinfo(100))");
     assert_eq!(code, 0);

@@ -986,7 +986,18 @@ pub fn db_getinfo(state: &mut LuaState) -> LuaResult<u32> {
             // Use getfuncname to resolve the name from the calling instruction.
             let (name, namewhat) = if let Some(ci) = ci_idx {
                 if ci > 0 {
-                    debug_info::getfuncname(state, ci, &state.gc.string_arena).map_or_else(
+                    // A passed thread's frames name themselves from that thread's own stack.
+                    let found = match co_ref.and_then(|cr| state.gc.threads.get(cr)) {
+                        Some(t) => debug_info::getfuncname_raw(
+                            &t.call_stack,
+                            &t.stack,
+                            &state.gc,
+                            ci,
+                            &state.gc.string_arena,
+                        ),
+                        None => debug_info::getfuncname(state, ci, &state.gc.string_arena),
+                    };
+                    found.map_or_else(
                         || (info.name.clone(), String::new()),
                         |(kind, n)| (n, kind.to_string()),
                     )
