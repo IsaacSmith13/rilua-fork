@@ -15,6 +15,92 @@
 use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::marker::PhantomData;
+use std::ops::{Index, IndexMut};
+
+// 1024 keeps each arena growth allocation fixed and small while avoiding one heap allocation per slot.
+const ENTRY_BLOCK_SIZE: usize = 1024;
+
+struct EntryBlocks<T> {
+    blocks: Vec<Box<[Entry<T>]>>,
+    len: usize,
+}
+
+impl<T> EntryBlocks<T> {
+    fn new() -> Self {
+        Self {
+            blocks: Vec::new(),
+            len: 0,
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.len
+    }
+
+    fn push(&mut self, entry: Entry<T>) {
+        if self.len % ENTRY_BLOCK_SIZE == 0 {
+            let mut block = Vec::with_capacity(ENTRY_BLOCK_SIZE);
+            block.push(entry);
+            block.extend(
+                std::iter::repeat_with(|| Entry {
+                    generation: 0,
+                    state: EntryState::Free { next_free: None },
+                })
+                .take(ENTRY_BLOCK_SIZE - 1),
+            );
+            self.blocks.push(block.into_boxed_slice());
+        } else {
+            self.blocks[self.len / ENTRY_BLOCK_SIZE][self.len % ENTRY_BLOCK_SIZE] = entry;
+        }
+        self.len += 1;
+    }
+
+    fn get(&self, index: usize) -> Option<&Entry<T>> {
+        (index < self.len).then(|| &self.blocks[index / ENTRY_BLOCK_SIZE][index % ENTRY_BLOCK_SIZE])
+    }
+
+    fn get_mut(&mut self, index: usize) -> Option<&mut Entry<T>> {
+        if index >= self.len {
+            return None;
+        }
+        Some(&mut self.blocks[index / ENTRY_BLOCK_SIZE][index % ENTRY_BLOCK_SIZE])
+    }
+
+    fn iter_mut(&mut self) -> impl Iterator<Item = &mut Entry<T>> {
+        let len = self.len;
+        self.blocks
+            .iter_mut()
+            .flat_map(|block| block.iter_mut())
+            .take(len)
+    }
+
+    fn iter_mut_from(&mut self, start: usize) -> impl Iterator<Item = &mut Entry<T>> {
+        let offset = start % ENTRY_BLOCK_SIZE;
+        let len = self.len.saturating_sub(start);
+        self.blocks
+            .iter_mut()
+            .skip(start / ENTRY_BLOCK_SIZE)
+            .enumerate()
+            .flat_map(move |(block, entries)| {
+                entries.iter_mut().skip(if block == 0 { offset } else { 0 })
+            })
+            .take(len)
+    }
+}
+
+impl<T> Index<usize> for EntryBlocks<T> {
+    type Output = Entry<T>;
+    fn index(&self, index: usize) -> &Self::Output {
+        self.get(index).expect("arena entry index out of bounds")
+    }
+}
+
+impl<T> IndexMut<usize> for EntryBlocks<T> {
+    fn index_mut(&mut self, index: usize) -> &mut Self::Output {
+        self.get_mut(index)
+            .expect("arena entry index out of bounds")
+    }
+}
 
 use super::Color;
 
@@ -188,7 +274,7 @@ struct Entry<T> {
 
 /// A typed arena with generational indices for GC-managed objects.
 ///
-/// Objects are stored in a `Vec` and accessed via `GcRef<T>` handles.
+/// Objects are stored in fixed blocks and accessed via `GcRef<T>` handles.
 /// Freed slots are recycled through a free list. Each slot tracks a
 /// generation counter that increments on free, invalidating stale
 /// references.
@@ -198,7 +284,7 @@ struct Entry<T> {
 /// to iterate a compact byte array without loading full `Entry<T>`
 /// values for surviving objects.
 pub struct Arena<T> {
-    entries: Vec<Entry<T>>,
+    entries: EntryBlocks<T>,
     /// Parallel color array. `colors[i]` holds the color byte for
     /// `entries[i]`. `COLOR_FREE` (0) for free slots.
     colors: Vec<u8>,
@@ -213,7 +299,7 @@ impl<T> Arena<T> {
     /// Creates a new empty arena.
     pub fn new() -> Self {
         Self {
-            entries: Vec::new(),
+            entries: EntryBlocks::new(),
             colors: Vec::new(),
             flags: Vec::new(),
             free_head: None,
@@ -560,17 +646,14 @@ impl<T> Arena<T> {
         let mut occupied_seen = 0u32;
         let mut scanned = 0u32;
 
-        let entries = &mut self.entries[start_usize..];
+        let entries = self.entries.iter_mut_from(start_usize);
         let colors = &mut self.colors[start_usize..];
         let flags = &mut self.flags[start_usize..];
 
         // Iterator-based loop over zip of entries and colors eliminates
         // per-access bounds checks. Only Occupied entries count toward
         // max_count. Free entries are skipped at near-zero cost.
-        for ((entry, color_byte), flag_byte) in entries
-            .iter_mut()
-            .zip(colors.iter_mut())
-            .zip(flags.iter_mut())
+        for ((entry, color_byte), flag_byte) in entries.zip(colors.iter_mut()).zip(flags.iter_mut())
         {
             if occupied_seen >= max_count {
                 break;
@@ -631,7 +714,7 @@ impl<'a, T> IntoIterator for &'a Arena<T> {
 
 /// Iterator over occupied arena entries.
 pub struct ArenaIter<'a, T> {
-    entries: &'a [Entry<T>],
+    entries: &'a EntryBlocks<T>,
     colors: &'a [u8],
     pos: u32,
 }
@@ -683,6 +766,28 @@ mod tests {
         assert_eq!(arena.get(r), Some(&42));
         assert_eq!(arena.len(), 1);
         assert!(!arena.is_empty());
+    }
+
+    #[test]
+    fn allocations_across_many_growth_points_stay_bounded_and_keep_references() {
+        use std::time::{Duration, Instant};
+
+        let mut arena: Arena<[u8; 512]> = Arena::new();
+        let first = arena.alloc([1; 512], Color::White0);
+        let mut slowest = Duration::ZERO;
+        for value in 0..300_000u32 {
+            let start = Instant::now();
+            arena.alloc([value as u8; 512], Color::White0);
+            slowest = slowest.max(start.elapsed());
+        }
+
+        // Craft Recipes' opening frame limit is 50 ms, so no single append may exceed it.
+        assert!(
+            slowest < Duration::from_millis(50),
+            "one arena allocation took {slowest:?}"
+        );
+        assert_eq!(arena.get(first), Some(&[1; 512]));
+        assert_eq!(arena.len(), 300_001);
     }
 
     #[test]
