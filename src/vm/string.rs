@@ -30,6 +30,19 @@ use super::gc::trace::Trace;
 // LuaString
 // ---------------------------------------------------------------------------
 
+/// Shared, immutable string content.
+///
+/// A library function holds the content of an argument while it pushes
+/// results or calls back into Lua. Sharing it makes that hold O(1), as in
+/// PUC-Rio, where `luaL_checklstring` returns a pointer into the string.
+/// `Arc` with the `send` feature, for the same reason as `ProtoRef`.
+#[cfg(not(feature = "send"))]
+pub(crate) type StringData = std::rc::Rc<[u8]>;
+
+/// Shared, immutable string content (thread-safe variant).
+#[cfg(feature = "send")]
+pub(crate) type StringData = std::sync::Arc<[u8]>;
+
 /// A GC-managed Lua string with a cached hash.
 ///
 /// Strings are immutable after creation. The `hash` field is precomputed
@@ -39,8 +52,8 @@ use super::gc::trace::Trace;
 pub struct LuaString {
     /// Precomputed hash (PUC-Rio algorithm).
     hash: u32,
-    /// String content as a byte slice.
-    data: Box<[u8]>,
+    /// String content.
+    data: StringData,
 }
 
 impl LuaString {
@@ -58,7 +71,7 @@ impl LuaString {
     pub(crate) fn from_vec(data: Vec<u8>, hash: u32) -> Self {
         Self {
             hash,
-            data: data.into_boxed_slice(),
+            data: data.into(),
         }
     }
 
@@ -72,6 +85,12 @@ impl LuaString {
     #[inline]
     pub fn data(&self) -> &[u8] {
         &self.data
+    }
+
+    /// Returns the string content as a shared handle, without copying it.
+    #[inline]
+    pub(crate) fn shared_data(&self) -> StringData {
+        self.data.clone()
     }
 
     /// Returns the length of the string in bytes.
