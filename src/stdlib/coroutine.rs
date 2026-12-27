@@ -283,10 +283,7 @@ pub(crate) fn auxresume(
         state.yielded_in_hook = false;
 
         (|| -> LuaResult<()> {
-            while state.ci > 0 {
-                execute::execute(state)?;
-            }
-            Ok(())
+            execute::execute_frames(state, state.ci)
         })()
     } else {
         // Resuming from yield: the coroutine was suspended inside a Rust
@@ -315,10 +312,7 @@ pub(crate) fn auxresume(
             if state.poscall(first_result)? {
                 state.top = state.call_stack[state.ci].top;
             }
-            while state.ci > 0 {
-                execute::execute(state)?;
-            }
-            Ok(())
+            execute::execute_frames(state, state.ci)
         })()
     };
 

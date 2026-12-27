@@ -1052,24 +1052,28 @@ fn runtime_error_simple(message: &str) -> LuaError {
 ///
 /// Returns when the outermost Lua call returns.
 pub fn execute(state: &mut LuaState) -> LuaResult<()> {
+    execute_frames(state, 1)
+}
+
+/// Runs the innermost `frames` Lua calls of the current thread, as PUC-Rio's `luaV_execute(L, nexeccalls)`.
+pub fn execute_frames(state: &mut LuaState, frames: usize) -> LuaResult<()> {
     if state.instruction_meter_owner().is_some() {
-        execute_inner::<true>(state)
+        execute_inner::<true>(state, frames)
     } else {
-        execute_inner::<false>(state)
+        execute_inner::<false>(state, frames)
     }
 }
 
 // Host owner/exemption scopes change only around synchronous nested execution.
 // Specializing at activation entry removes per-instruction budget checks from
 // unused-feature execution; nested host calls select their own activation mode.
-fn execute_inner<const METERED: bool>(state: &mut LuaState) -> LuaResult<()> {
+fn execute_inner<const METERED: bool>(state: &mut LuaState, mut nexeccalls: usize) -> LuaResult<()> {
     // PUC-Rio's `nexeccalls` pattern: tracks how many Lua functions were
     // entered via OP_CALL within this execute() invocation. Starts at 1
     // (the function we were called to run). OP_CALL increments it for
     // Lua callees; OP_RETURN decrements it and returns when it hits 0.
     // This avoids recursive execute() calls for Lua-to-Lua calls,
     // matching PUC-Rio's `goto reentry` model.
-    let mut nexeccalls: u32 = 1;
 
     loop {
         // Cache values from current frame.
