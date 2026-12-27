@@ -5,6 +5,7 @@
 use crate::error::{LuaError, LuaResult, RuntimeError};
 use crate::table_security::{BOOLEAN_TEST, checked_truthiness, is_secret_value};
 use crate::vm::state::LuaState;
+use crate::vm::string::{LuaString, StringData};
 use crate::vm::value::{Userdata, Val};
 
 // ---------------------------------------------------------------------------
@@ -42,19 +43,19 @@ fn check_args(name: &str, state: &LuaState, min: usize) -> LuaResult<()> {
     }
 }
 
-/// Extracts a string argument as bytes. Returns the byte slice data as a Vec.
-fn check_string(state: &LuaState, name: &str, n: usize) -> LuaResult<Vec<u8>> {
+/// Extracts a string argument's content without copying it.
+fn check_string(state: &LuaState, name: &str, n: usize) -> LuaResult<StringData> {
     let val = arg(state, n);
     match val {
         Val::Str(r) => state
             .gc
             .string_arena
             .get(r)
-            .map(|s| s.data().to_vec())
+            .map(LuaString::shared_data)
             .ok_or_else(|| bad_argument(name, n + 1, "string expected")),
         Val::Num(_) => {
             // Lua coerces numbers to strings for string functions.
-            Ok(format!("{val}").into_bytes())
+            Ok(format!("{val}").into_bytes().into())
         }
         _ => Err(bad_argument(name, n + 1, "string expected")),
     }
@@ -71,7 +72,7 @@ fn check_number(state: &LuaState, name: &str, n: usize) -> LuaResult<f64> {
                 .gc
                 .string_arena
                 .get(r)
-                .map(|s| s.data().to_vec())
+                .map(LuaString::shared_data)
                 .unwrap_or_default();
             let text = String::from_utf8_lossy(&data);
             crate::vm::execute::str_to_number(&data)
@@ -242,7 +243,7 @@ pub fn str_rep(state: &mut LuaState) -> LuaResult<u32> {
 pub fn str_reverse(state: &mut LuaState) -> LuaResult<u32> {
     check_args("string.reverse", state, 1)?;
     let s = check_string(state, "string.reverse", 0)?;
-    let mut reversed = s;
+    let mut reversed = s.to_vec();
     reversed.reverse();
     let r = state.gc.intern_string(&reversed);
     state.push(Val::Str(r));
@@ -422,22 +423,22 @@ pub fn str_format(state: &mut LuaState) -> LuaResult<u32> {
                 // Lua strings are byte arrays, not UTF-8. We must work
                 // with raw bytes to avoid replacing high bytes with the
                 // UTF-8 replacement character (U+FFFD).
-                let s_bytes: Vec<u8> = match val {
+                let s_bytes: StringData = match val {
                     Val::Str(r) => state
                         .gc
                         .string_arena
                         .get(r)
-                        .map(|s| s.data().to_vec())
+                        .map(LuaString::shared_data)
                         .unwrap_or_default(),
-                    Val::Nil => b"nil".to_vec(),
+                    Val::Nil => b"nil".as_slice().into(),
                     Val::Bool(b) => {
                         if b {
-                            b"true".to_vec()
+                            b"true".as_slice().into()
                         } else {
-                            b"false".to_vec()
+                            b"false".as_slice().into()
                         }
                     }
-                    _ => format!("{val}").into_bytes(),
+                    _ => format!("{val}").into_bytes().into(),
                 };
                 let formatted = format_string_with_spec_bytes(spec, &s_bytes);
                 result.extend_from_slice(&formatted);
@@ -453,10 +454,10 @@ pub fn str_format(state: &mut LuaState) -> LuaResult<u32> {
                     .gc
                     .string_arena
                     .get(r)
-                    .map(|s| s.data().to_vec())
+                    .map(LuaString::shared_data)
                     .unwrap_or_default();
                 result.push(b'"');
-                for &byte in &s {
+                for &byte in s.iter() {
                     match byte {
                         b'\\' => result.extend_from_slice(b"\\\\"),
                         b'"' => result.extend_from_slice(b"\\\""),
@@ -1708,7 +1709,7 @@ fn gmatch_aux(state: &mut LuaState) -> LuaResult<u32> {
             .gc
             .string_arena
             .get(r)
-            .map(|s| s.data().to_vec())
+            .map(LuaString::shared_data)
             .unwrap_or_default(),
         _ => return Ok(0),
     };
@@ -1717,7 +1718,7 @@ fn gmatch_aux(state: &mut LuaState) -> LuaResult<u32> {
             .gc
             .string_arena
             .get(r)
-            .map(|s| s.data().to_vec())
+            .map(LuaString::shared_data)
             .unwrap_or_default(),
         _ => return Ok(0),
     };
@@ -1846,7 +1847,7 @@ fn get_gsub_replacement(
                 .gc
                 .string_arena
                 .get(r)
-                .map(|s| s.data().to_vec())
+                .map(LuaString::shared_data)
                 .unwrap_or_default();
 
             let mut result = Vec::new();
@@ -2094,6 +2095,22 @@ mod tests {
             state.stack_set(idx, *arg);
         }
         state.top = args.len();
+    }
+
+    #[test]
+    fn check_string_hands_out_the_string_content_itself() {
+        let mut state = LuaState::new();
+        let value = bytes_val(&mut state, b"a\0b");
+        let Val::Str(r) = value else {
+            panic!("expected string");
+        };
+        state.push(value);
+
+        let content = check_string(&state, "string.byte", 0).expect("string argument");
+
+        let stored = state.gc.string_arena.get(r).expect("stored string");
+        assert_eq!(&*content, b"a\0b");
+        assert!(std::ptr::eq(&*content, stored.data()));
     }
 
     #[test]
