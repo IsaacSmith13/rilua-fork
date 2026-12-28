@@ -17,6 +17,8 @@ dynmod = []
 send = []
 rehash-stats = []
 intern-stats = []
+# WoW omits Lua 5.0's implicit arg table in variadic functions.
+wow-varargs = []
 
 [[bin]]
 name = "rilua"

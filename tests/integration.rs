@@ -128,6 +128,28 @@ fn named_arg_parameter_in_vararg_function_keeps_parameter_binding() {
     assert_eq!(stdout, "value\t7\t1\tfunction\n");
 }
 
+#[cfg(feature = "wow-varargs")]
+#[test]
+fn variadic_callback_keeps_its_lexical_arg_binding() {
+    let (stdout, stderr, code) = run_rilua(
+        r#"
+        local function register(callback, ...)
+            local arg = select(1, ...)
+            return function(...) return callback(arg, ...) end
+        end
+        local receiver = { name = "service" }
+        local closure = register(function(self, event, value)
+            assert(self == receiver)
+            print(self.name, event, value)
+        end, receiver)
+        closure("RESTRICTION_CHANGED", 2)
+        "#,
+    );
+
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(stdout, "service\tRESTRICTION_CHANGED\t2\n");
+}
+
 // ---------------------------------------------------------------------------
 // Variable and expression tests
 // ---------------------------------------------------------------------------

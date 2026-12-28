@@ -2560,14 +2560,15 @@ fn compile_funcbody(
         let num_params = body.params.len() as u8 + u8::from(need_self);
         compiler.fs_mut().proto.num_params = num_params;
     }
-    if body.has_varargs && body.params.iter().any(|param| param == "arg") {
+    if body.has_varargs {
         compiler.fs_mut().proto.is_vararg = VARARG_ISVARARG;
-    } else if body.has_varargs {
-        // LUA_COMPAT_VARARG: add implicit 'arg' local and set all flags.
-        // NEEDSARG is cleared later if the body actually uses '...'.
-        compiler.fs_mut().proto.is_vararg = VARARG_HASARG | VARARG_ISVARARG | VARARG_NEEDSARG;
-        compiler.new_local("arg")?;
-        compiler.activate_locals(1);
+        if !cfg!(feature = "wow-varargs") && !body.params.iter().any(|param| param == "arg") {
+            // LUA_COMPAT_VARARG reserves an implicit 'arg' local. Using '...'
+            // clears NEEDSARG, but the local still shadows lexical bindings.
+            compiler.fs_mut().proto.is_vararg |= VARARG_HASARG | VARARG_NEEDSARG;
+            compiler.new_local("arg")?;
+            compiler.activate_locals(1);
+        }
     }
 
     // Reserve registers for parameters (+ 'arg' if vararg).
