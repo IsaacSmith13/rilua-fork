@@ -625,8 +625,8 @@ impl<T> Arena<T> {
     /// Sweeps up to `max_count` occupied slots starting from `start`,
     /// freeing dead objects and resetting survivors to `new_color`.
     ///
-    /// Returns `(freed_count, next_position, is_done)`:
-    /// - `freed_count`: number of objects freed in this batch
+    /// Returns `(freed_size, next_position, is_done)`:
+    /// - `freed_size`: sum of the sizes returned for freed objects
     /// - `next_position`: slot to resume from on the next call
     /// - `is_done`: `true` if the entire arena has been swept
     ///
@@ -638,14 +638,15 @@ impl<T> Arena<T> {
         new_color: Color,
         start: u32,
         max_count: u32,
-    ) -> (u32, u32, bool) {
+        mut size_of_dead: impl FnMut(&T) -> usize,
+    ) -> (usize, u32, bool) {
         let start_usize = start as usize;
         let total = self.entries.len() as u32;
         let dead_byte = color_to_byte(dead_color);
         let new_byte = color_to_byte(new_color);
         let mut local_free_head = self.free_head;
         let mut local_len = self.len;
-        let mut freed = 0u32;
+        let mut freed = 0;
         let mut occupied_seen = 0u32;
         let mut scanned = 0u32;
 
@@ -672,6 +673,9 @@ impl<T> Arena<T> {
             // see `sweep` above for the full rationale.
             let is_kept_alive = *flag_byte & (FLAG_PINNED | FLAG_FROZEN) != 0;
             if *color_byte == dead_byte && !is_kept_alive {
+                if let EntryState::Occupied { value } = &entry.state {
+                    freed += size_of_dead(value);
+                }
                 entry.state = EntryState::Free {
                     next_free: local_free_head,
                 };
@@ -680,7 +684,6 @@ impl<T> Arena<T> {
                 local_len -= 1;
                 *color_byte = COLOR_FREE;
                 *flag_byte = 0;
-                freed += 1;
             } else {
                 *color_byte = new_byte;
             }
@@ -1142,7 +1145,7 @@ mod tests {
         assert!(arena.set_flag(r2, Flag::SkipTraverse));
 
         arena.set_color(r2, Color::White1);
-        let (freed, _next, _done) = arena.sweep_partial(Color::White0, Color::White1, 0, 10);
+        let (freed, _next, _done) = arena.sweep_partial(Color::White0, Color::White1, 0, 10, |_| 1);
 
         assert_eq!(freed, 1);
         assert!(!arena.has_flag(r1, Flag::SkipTraverse));

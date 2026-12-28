@@ -24,6 +24,8 @@ use super::gc::arena::{Arena, GcRef};
 use super::gc::trace::Trace;
 use super::string::LuaString;
 use super::value::Val;
+mod slot_taint;
+use slot_taint::SlotTaint;
 
 // ---------------------------------------------------------------------------
 // Node (hash part entry)
@@ -174,21 +176,11 @@ pub struct Table {
     /// `__newindex`/`rawset` when the current call frame is tainted.
     /// Uses a separate map instead of per-Node storage to avoid bloating
     /// the hot path — most tables never have any tainted keys.
-    slot_taint: Option<std::collections::HashMap<TaintKey, String>>,
+    slot_taint: Option<Box<SlotTaint>>,
     /// Opt-in table access policy; separate from metamethod cache flags.
     pub(crate) security_flags: u8,
     /// Shallow write protection; unlike GC Frozen, does not pin or skip tracing.
     read_only: bool,
-}
-
-/// Key type for the per-slot taint map.
-///
-/// Covers the key types that WoW's taint system tracks: string keys
-/// (the common case) and integer keys (array indices).
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum TaintKey {
-    Str(Vec<u8>),
-    Int(i64),
 }
 
 impl Table {
@@ -263,11 +255,15 @@ impl Table {
         self.array.len()
     }
 
-    /// Returns estimated memory usage of this table's array + hash parts.
+    /// Returns estimated memory usage of this table's dynamic storage.
     ///
     /// Used for memory tracking when tables resize after `raw_set`.
     pub fn estimated_memory(&self) -> usize {
-        self.array.len() * 16 + self.hash_size() as usize * 32
+        self.array.len() * 16 + self.hash_size() as usize * 32 + self.slot_taint_bytes()
+    }
+
+    pub(crate) fn slot_taint_bytes(&self) -> usize {
+        self.slot_taint.as_deref().map_or(0, SlotTaint::allocated_bytes)
     }
 
     /// Returns the size of the hash part (always a power of 2, or 0).
@@ -306,38 +302,37 @@ impl Table {
 
     /// Get the taint tag for a string key, if any.
     pub fn get_slot_taint_str(&self, key: &[u8]) -> Option<&str> {
-        self.slot_taint
-            .as_ref()?
-            .get(&TaintKey::Str(key.to_vec()))
-            .map(std::string::String::as_str)
+        let slots = self.slot_taint.as_ref()?;
+        slots.source(*slots.strings.get(key)?)
     }
 
     /// Get the taint tag for an integer key, if any.
     pub fn get_slot_taint_int(&self, key: i64) -> Option<&str> {
-        self.slot_taint
-            .as_ref()?
-            .get(&TaintKey::Int(key))
-            .map(std::string::String::as_str)
+        let slots = self.slot_taint.as_ref()?;
+        slots.source(*slots.integers.get(&key)?)
     }
 
     /// Set the taint tag for a string key.
-    pub fn set_slot_taint_str(&mut self, key: &[u8], taint: &str) {
+    pub(crate) fn set_slot_taint_str(&mut self, key: &[u8], taint: &str) {
         self.slot_taint
-            .get_or_insert_with(std::collections::HashMap::new)
-            .insert(TaintKey::Str(key.to_vec()), taint.to_string());
+            .get_or_insert_with(Box::default)
+            .set_string(key, taint);
     }
 
     /// Set the taint tag for an integer key.
-    pub fn set_slot_taint_int(&mut self, key: i64, taint: &str) {
+    pub(crate) fn set_slot_taint_int(&mut self, key: i64, taint: &str) {
         self.slot_taint
-            .get_or_insert_with(std::collections::HashMap::new)
-            .insert(TaintKey::Int(key), taint.to_string());
+            .get_or_insert_with(Box::default)
+            .set_integer(key, taint);
     }
 
     /// Clear the taint tag for a string key (mark as secure).
-    pub fn clear_slot_taint_str(&mut self, key: &[u8]) {
-        if let Some(map) = self.slot_taint.as_mut() {
-            map.remove(&TaintKey::Str(key.to_vec()));
+    pub(crate) fn clear_slot_taint_str(&mut self, key: &[u8]) {
+        if let Some(slots) = self.slot_taint.as_mut() {
+            slots.clear_string(key);
+            if slots.strings.is_empty() && slots.integers.is_empty() {
+                self.slot_taint = None;
+            }
         }
     }
 

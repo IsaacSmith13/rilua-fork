@@ -337,13 +337,13 @@ fn issecurevariable(state: &mut LuaState) -> LuaResult<u32> {
 
     let taint = match key_val {
         Val::Str(s) => {
-            let bytes = state.gc.string_arena.get(s).map(|ls| ls.data().to_vec());
+            let bytes = state.gc.string_arena.get(s).map(|ls| ls.data());
             bytes.and_then(|b| {
                 state
                     .gc
                     .tables
                     .get(table_ref)
-                    .and_then(|t| t.get_slot_taint_str(&b).map(str::to_string))
+                    .and_then(|t| t.get_slot_taint_str(b).map(str::to_string))
             })
         }
         Val::Num(n) => numeric_slot_index(n).and_then(|index| {
@@ -785,13 +785,9 @@ mod tests {
     fn issecurevariable_reports_tainted_slots() {
         let mut state = new_state_with_taint_api();
         let table_ref = state.gc.alloc_table(Table::new());
-        {
-            let table = state.gc.tables.get_mut(table_ref).expect("missing table");
-            table.set_slot_taint_str(b"foo", "AddonA");
-            table.set_slot_taint_int(7, "AddonB");
-        }
-
         let foo = string_val(&mut state, "foo");
+        state.gc.set_table_slot_taint(table_ref, foo, "AddonA");
+        state.gc.set_table_slot_taint(table_ref, Val::Num(7.0), "AddonB");
         set_args(&mut state, &[Val::Table(table_ref), foo]);
         let result_start = state.top;
         assert_eq!(

@@ -388,38 +388,17 @@ pub(super) fn table_set(
 /// Called after every raw table write when `state.taint_mode` is active.
 /// Only writes taint when the current frame is tainted (`Some`). Secure
 /// frames (taint = `None`) do not clear existing taint — that is handled
-/// separately by explicit `clear_slot_taint_str` calls.
-///
-/// Key dispatch: `Val::Str` → `set_slot_taint_str`, integer-valued
-/// `Val::Num` → `set_slot_taint_int`. Other key types are ignored (they
-/// are rare and not tracked by WoW's taint system).
-pub(crate) fn propagate_slot_taint(state: &mut LuaState, table_ref: GcRef<Table>, key: Val) {
+/// separately by explicit `clear_table_slot_taint` calls.
+fn propagate_slot_taint(state: &mut LuaState, table_ref: GcRef<Table>, key: Val) -> LuaResult<()> {
     if !state.taint_mode {
-        return;
+        return Ok(());
     }
-    let taint = match state.call_stack[state.ci].taint.as_deref() {
-        Some(taint) => taint.to_owned(),
-        None => return,
-    };
-
-    let resolved = match key {
-        Val::Str(r) => state
-            .gc
-            .string_arena
-            .get(r)
-            .map_or(ResolvedKey::Other, |s| ResolvedKey::Str(s.data().to_vec())),
-        Val::Num(n) if n.is_finite() => resolve_numeric_taint_key(n),
-        _ => ResolvedKey::Other,
-    };
-
-    let Some(table) = state.gc.tables.get_mut(table_ref) else {
-        return;
-    };
-    match resolved {
-        ResolvedKey::Str(bytes) => table.set_slot_taint_str(&bytes, &taint),
-        ResolvedKey::Int(k) => table.set_slot_taint_int(k, &taint),
-        ResolvedKey::Other => {}
+    if let Some(taint) = state.call_stack[state.ci].taint.as_deref()
+        && state.gc.set_table_slot_taint(table_ref, key, taint)
+    {
+        state.gc_check()?;
     }
+    Ok(())
 }
 
 /// Propagate a table slot's taint to the current call frame on read.
@@ -432,25 +411,7 @@ pub(crate) fn propagate_slot_read_taint(state: &mut LuaState, table_ref: GcRef<T
         return;
     }
 
-    let resolved = match key {
-        Val::Str(r) => state
-            .gc
-            .string_arena
-            .get(r)
-            .map_or(ResolvedKey::Other, |s| ResolvedKey::Str(s.data().to_vec())),
-        Val::Num(n) if n.is_finite() => resolve_numeric_taint_key(n),
-        _ => ResolvedKey::Other,
-    };
-
-    let Some(table) = state.gc.tables.get(table_ref) else {
-        return;
-    };
-    let taint = match resolved {
-        ResolvedKey::Str(bytes) => table.get_slot_taint_str(&bytes),
-        ResolvedKey::Int(k) => table.get_slot_taint_int(k),
-        ResolvedKey::Other => None,
-    };
-    if let Some(taint) = taint {
+    if let Some(taint) = state.gc.table_slot_taint(table_ref, key) {
         let taint = taint.to_string();
         let ci = state.ci;
         let key_text = match key {
@@ -464,24 +425,8 @@ pub(crate) fn propagate_slot_read_taint(state: &mut LuaState, table_ref: GcRef<T
         };
         let place = crate::stdlib::debug::frame_place(state, ci);
         let frame = &mut state.call_stack[ci];
-        frame.taint = Some(taint.clone());
         frame.taint_read = Some(format!("read of '{key_text}' written by {taint} at {place}"));
-    }
-}
-
-enum ResolvedKey {
-    Str(Vec<u8>),
-    Int(i64),
-    Other,
-}
-
-fn resolve_numeric_taint_key(n: f64) -> ResolvedKey {
-    let key = n as i64;
-    #[allow(clippy::float_cmp)]
-    if (key as f64) == n {
-        ResolvedKey::Int(key)
-    } else {
-        ResolvedKey::Other
+        frame.taint = Some(taint);
     }
 }
 
@@ -837,8 +782,7 @@ fn raw_set_existing_slot(
         .ok_or_else(|| runtime_error_simple("invalid table reference"))?;
     table.raw_set(key, value, &state.gc.string_arena)?;
     state.gc.barrier_back(table_ref);
-    propagate_slot_taint(state, table_ref, key);
-    Ok(())
+    propagate_slot_taint(state, table_ref, key)
 }
 
 fn raw_set_new_slot(
@@ -848,8 +792,7 @@ fn raw_set_new_slot(
     value: Val,
 ) -> LuaResult<()> {
     table_set(state, table_ref, key, value)?;
-    propagate_slot_taint(state, table_ref, key);
-    Ok(())
+    propagate_slot_taint(state, table_ref, key)
 }
 
 fn get_table_newindex_tm(state: &LuaState, table_ref: GcRef<Table>) -> LuaResult<Option<Val>> {

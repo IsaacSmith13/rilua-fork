@@ -651,7 +651,7 @@ mod tests {
         assert_eq!(revived, dead);
         assert_eq!(arena.color(revived), Some(Color::White1));
 
-        let (freed, _, done) = arena.sweep_partial(Color::White0, Color::White1, 0, 64);
+        let (freed, _, done) = arena.sweep_partial(Color::White0, Color::White1, 0, 64, |_| 1);
         assert!(done);
         assert_eq!(freed, 0, "a re-interned string must not be swept");
         assert_eq!(
@@ -670,7 +670,7 @@ mod tests {
         let revived = table.intern_hashed_owned(b"owned".to_vec(), hash, &mut arena, Color::White1);
         assert_eq!(revived, dead);
 
-        let (freed, _, _) = arena.sweep_partial(Color::White0, Color::White1, 0, 64);
+        let (freed, _, _) = arena.sweep_partial(Color::White0, Color::White1, 0, 64, |_| 1);
         assert_eq!(freed, 0);
         assert!(arena.get(revived).is_some());
     }
@@ -681,7 +681,7 @@ mod tests {
         let mut table = StringTable::new();
         let dead = table.intern(b"garbage", &mut arena, Color::White0);
 
-        let (freed, _, _) = arena.sweep_partial(Color::White0, Color::White1, 0, 64);
+        let (freed, _, _) = arena.sweep_partial(Color::White0, Color::White1, 0, 64, |_| 1);
         assert_eq!(freed, 1);
         assert!(arena.get(dead).is_none());
     }

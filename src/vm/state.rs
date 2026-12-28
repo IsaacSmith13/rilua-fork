@@ -338,11 +338,50 @@ impl Gc {
 
     /// Allocates a new table in the GC arena.
     pub fn alloc_table(&mut self, table: Table) -> GcRef<Table> {
-        let est = super::gc::collector::EST_TABLE_SIZE
-            + table.array_slice().len() * 16
-            + table.hash_size() as usize * 32;
+        let est = super::gc::collector::EST_TABLE_SIZE + table.estimated_memory();
         self.gc_state.track_alloc(est);
+        self.gc_state.table_taint_bytes += table.slot_taint_bytes();
         self.tables.alloc(table, self.current_white)
+    }
+
+    /// Returns the origin of a tainted string or integer table slot.
+    pub fn table_slot_taint(&self, table: GcRef<Table>, key: Val) -> Option<&str> {
+        let table = self.tables.get(table)?;
+        match key {
+            Val::Str(s) => table.get_slot_taint_str(self.string_arena.get(s)?.data()),
+            Val::Num(n) if (n as i64) as f64 == n => table.get_slot_taint_int(n as i64),
+            _ => None,
+        }
+    }
+
+    /// Marks a string or integer table slot. Returns whether its storage grew.
+    pub fn set_table_slot_taint(&mut self, table: GcRef<Table>, key: Val, name: &str) -> bool {
+        let Some(table) = self.tables.get_mut(table) else {
+            return false;
+        };
+        let before = table.slot_taint_bytes();
+        match key {
+            Val::Str(s) => {
+                let Some(string) = self.string_arena.get(s) else {
+                    return false;
+                };
+                table.set_slot_taint_str(string.data(), name);
+            }
+            Val::Num(n) if (n as i64) as f64 == n => table.set_slot_taint_int(n as i64, name),
+            _ => return false,
+        }
+        let after = table.slot_taint_bytes();
+        self.gc_state.update_table_taint_bytes(before, after);
+        after > before
+    }
+
+    /// Clears the taint on a string table slot.
+    pub fn clear_table_slot_taint(&mut self, table: GcRef<Table>, key: &[u8]) {
+        if let Some(table) = self.tables.get_mut(table) {
+            let before = table.slot_taint_bytes();
+            table.clear_slot_taint_str(key);
+            self.gc_state.update_table_taint_bytes(before, table.slot_taint_bytes());
+        }
     }
 
     /// Allocates a new closure in the GC arena.

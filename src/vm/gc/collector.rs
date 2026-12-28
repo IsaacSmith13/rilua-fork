@@ -197,6 +197,8 @@ pub struct GcState {
     pub weak_tables: Vec<GcRef<Table>>,
     /// Estimated total allocated bytes.
     pub total_bytes: usize,
+    /// Allocated taint storage across all table slots.
+    pub(crate) table_taint_bytes: usize,
     /// Trigger threshold: collect when `total_bytes >= gc_threshold`.
     pub gc_threshold: usize,
     /// Pause percentage (default 200).
@@ -240,6 +242,7 @@ impl GcState {
             grayagain: Vec::new(),
             weak_tables: Vec::new(),
             total_bytes: 0,
+            table_taint_bytes: 0,
             // Start with a reasonable threshold so the first collection doesn't
             // trigger immediately. PUC-Rio defers the first collection until
             // enough allocations have occurred.
@@ -268,6 +271,15 @@ impl GcState {
         self.total_bytes += size;
         if self.total_bytes > self.max_bytes {
             self.max_bytes = self.total_bytes;
+        }
+    }
+
+    pub(crate) fn update_table_taint_bytes(&mut self, before: usize, after: usize) {
+        self.table_taint_bytes = self.table_taint_bytes - before + after;
+        if after > before {
+            self.track_alloc(after - before);
+        } else {
+            self.total_bytes = self.total_bytes.saturating_sub(before - after);
         }
     }
 }
@@ -1093,11 +1105,9 @@ impl Gc {
         let new_white = self.current_white;
         let start = self.gc_state.sweep_cursor.slot_position;
 
-        let (freed, next_pos, is_done) = self
+        let (freed_bytes, next_pos, is_done) = self
             .string_arena
-            .sweep_partial(dead, new_white, start, GCSWEEPMAX);
-
-        let freed_bytes = freed as usize * EST_STRING_SIZE;
+            .sweep_partial(dead, new_white, start, GCSWEEPMAX, |_| EST_STRING_SIZE);
         // PUC-Rio decrements totalbytes inside freeobj(); we must do the same
         // so that threshold/debt calculations in the step loop are correct.
         self.gc_state.total_bytes = self.gc_state.total_bytes.saturating_sub(freed_bytes);
@@ -1129,41 +1139,35 @@ impl Gc {
         let arena_idx = self.gc_state.sweep_cursor.arena_index;
         let start = self.gc_state.sweep_cursor.slot_position;
 
-        let (freed, est_size, next_pos, is_arena_done) = match arena_idx {
+        let (freed_bytes, next_pos, is_arena_done) = match arena_idx {
             0 => {
-                let (f, np, done) = self
+                let mut freed_taint_bytes = 0;
+                let result = self
                     .tables
-                    .sweep_partial(dead, new_white, start, GCSWEEPMAX);
-                (f, EST_TABLE_SIZE, np, done)
+                    .sweep_partial(dead, new_white, start, GCSWEEPMAX, |table| {
+                        let size = table.slot_taint_bytes();
+                        freed_taint_bytes += size;
+                        EST_TABLE_SIZE + size
+                    });
+                self.gc_state.table_taint_bytes -= freed_taint_bytes;
+                result
             }
-            1 => {
-                let (f, np, done) = self
-                    .closures
-                    .sweep_partial(dead, new_white, start, GCSWEEPMAX);
-                (f, EST_CLOSURE_SIZE, np, done)
-            }
-            2 => {
-                let (f, np, done) = self
-                    .upvalues
-                    .sweep_partial(dead, new_white, start, GCSWEEPMAX);
-                (f, EST_UPVALUE_SIZE, np, done)
-            }
-            3 => {
-                let (f, np, done) = self
-                    .userdata
-                    .sweep_partial(dead, new_white, start, GCSWEEPMAX);
-                (f, EST_USERDATA_SIZE, np, done)
-            }
+            1 => self
+                .closures
+                .sweep_partial(dead, new_white, start, GCSWEEPMAX, |_| EST_CLOSURE_SIZE),
+            2 => self
+                .upvalues
+                .sweep_partial(dead, new_white, start, GCSWEEPMAX, |_| EST_UPVALUE_SIZE),
+            3 => self
+                .userdata
+                .sweep_partial(dead, new_white, start, GCSWEEPMAX, |_| EST_USERDATA_SIZE),
             _ => {
                 // Arena 4 = threads (last one)
-                let (f, np, done) = self
-                    .threads
-                    .sweep_partial(dead, new_white, start, GCSWEEPMAX);
-                (f, EST_THREAD_SIZE, np, done)
+                self.threads
+                    .sweep_partial(dead, new_white, start, GCSWEEPMAX, |_| EST_THREAD_SIZE)
             }
         };
 
-        let freed_bytes = freed as usize * est_size;
         // PUC-Rio decrements totalbytes inside freeobj(); we must do the same
         // so that threshold/debt calculations in the step loop are correct.
         self.gc_state.total_bytes = self.gc_state.total_bytes.saturating_sub(freed_bytes);
@@ -1252,7 +1256,7 @@ impl Gc {
         let upvalues = self.upvalues.len() as usize * EST_UPVALUE_SIZE;
         let userdata = self.userdata.len() as usize * EST_USERDATA_SIZE;
         let threads = self.threads.len() as usize * EST_THREAD_SIZE;
-        strings + tables + closures + upvalues + userdata + threads
+        strings + tables + closures + upvalues + userdata + threads + self.gc_state.table_taint_bytes
     }
 
     /// Returns whether the GC threshold has been exceeded.
@@ -1886,6 +1890,35 @@ mod tests {
             state.gc.tables.is_valid(t),
             "reachable table should survive GC"
         );
+    }
+
+    #[test]
+    fn slot_taint_bytes_count_toward_gc_and_are_reclaimed() {
+        let mut state = LuaState::new();
+        let table = state.gc.alloc_table(Table::new());
+        state.push(Val::Table(table));
+        let key = Val::Str(state.gc.intern_string(b"\xff\0"));
+        let before = state.gc.gc_state.total_bytes;
+        state.gc.gc_state.gc_threshold = before + 1;
+
+        assert!(state.gc.set_table_slot_taint(table, key, "Addon"));
+        assert!(state.gc.should_collect());
+        assert!(!state.gc.set_table_slot_taint(table, key, "Addon"));
+        state.gc.clear_table_slot_taint(table, b"\xff\0");
+        assert_eq!(state.gc.gc_state.total_bytes, before);
+
+        state.gc.set_table_slot_taint(table, key, "Addon");
+        state.gc.set_table_slot_taint(table, Val::Num(7.0), "Addon");
+        state.gc.set_table_slot_taint(table, key, "Other");
+        state.full_gc().expect("collect with reachable taint");
+        let key = Val::Str(state.gc.intern_string(b"\xff\0"));
+        assert_eq!(state.gc.table_slot_taint(table, key), Some("Other"));
+        assert_eq!(state.gc.table_slot_taint(table, Val::Num(7.0)), Some("Addon"));
+        assert!(state.gc.gc_state.table_taint_bytes > 0);
+
+        state.pop();
+        state.full_gc().expect("collect with unreachable taint");
+        assert_eq!(state.gc.gc_state.table_taint_bytes, 0);
     }
 
     #[test]
