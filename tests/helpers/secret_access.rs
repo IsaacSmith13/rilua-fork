@@ -5,16 +5,8 @@ use rilua::{Lua, LuaApiMut, LuaResult};
 #[test]
 fn secret_access_preserves_public_callinfo_construction() -> LuaResult<()> {
     let mut state = LuaState::new();
-    let frame = rilua::vm::callinfo::CallInfo {
-        func: 0,
-        base: 1,
-        top: 20,
-        saved_pc: 0,
-        num_results: 0,
-        tail_calls: 0,
-        is_lua: true,
-        taint: None,
-    };
+    let mut frame = rilua::vm::callinfo::CallInfo::new(0, 1, 20, 0);
+    frame.is_lua = true;
     state.push_ci(frame);
     revoke_secret_access(&mut state)?;
     assert!(!can_access_secrets(&state));

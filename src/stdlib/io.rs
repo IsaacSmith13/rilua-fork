@@ -1264,14 +1264,15 @@ mod tests {
     }
 
     #[test]
-    #[allow(unsafe_code)]
+    #[allow(unsafe_code, clippy::expect_used)]
     fn libc_fopen_fwrite_fread_fclose() {
-        let path = b"/tmp/__rilua_io_test__\0";
+        let path = crate::platform::c_tmpname().expect("create a temporary file");
+        let path = std::ffi::CString::new(path).expect("temporary path has no NUL bytes");
         let wmode = b"w\0";
         let rmode = b"r\0";
 
         // Write.
-        let fp = unsafe { fopen(path.as_ptr(), wmode.as_ptr()) };
+        let fp = unsafe { fopen(path.as_ptr().cast(), wmode.as_ptr()) };
         assert!(!fp.is_null());
         let data = b"hello world";
         let written = unsafe { fwrite(data.as_ptr(), 1, data.len(), fp) };
@@ -1279,7 +1280,7 @@ mod tests {
         assert_eq!(unsafe { fclose(fp) }, 0);
 
         // Read back.
-        let fp = unsafe { fopen(path.as_ptr(), rmode.as_ptr()) };
+        let fp = unsafe { fopen(path.as_ptr().cast(), rmode.as_ptr()) };
         assert!(!fp.is_null());
         let mut buf = [0u8; 64];
         let n = unsafe { fread(buf.as_mut_ptr(), 1, buf.len(), fp) };
@@ -1288,7 +1289,8 @@ mod tests {
         assert_eq!(unsafe { fclose(fp) }, 0);
 
         // Clean up.
-        let _ = std::fs::remove_file("/tmp/__rilua_io_test__");
+        std::fs::remove_file(path.to_str().expect("temporary path is UTF-8"))
+            .expect("remove the temporary file");
     }
 
     #[cfg(not(target_os = "windows"))]
