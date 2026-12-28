@@ -1898,6 +1898,7 @@ mod tests {
         let table = state.gc.alloc_table(Table::new());
         state.push(Val::Table(table));
         let key = Val::Str(state.gc.intern_string(b"\xff\0"));
+        state.gc.intern_string(b"Addon");
         let before = state.gc.gc_state.total_bytes;
         state.gc.gc_state.gc_threshold = before + 1;
 

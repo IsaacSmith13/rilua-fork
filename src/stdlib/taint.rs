@@ -335,26 +335,11 @@ fn issecurevariable(state: &mut LuaState) -> LuaResult<u32> {
         return Ok(1);
     };
 
-    let taint = match key_val {
-        Val::Str(s) => {
-            let bytes = state.gc.string_arena.get(s).map(|ls| ls.data());
-            bytes.and_then(|b| {
-                state
-                    .gc
-                    .tables
-                    .get(table_ref)
-                    .and_then(|t| t.get_slot_taint_str(b).map(str::to_string))
-            })
-        }
-        Val::Num(n) => numeric_slot_index(n).and_then(|index| {
-            state
-                .gc
-                .tables
-                .get(table_ref)
-                .and_then(|t| t.get_slot_taint_int(index).map(str::to_string))
-        }),
-        _ => None,
+    let key = match key_val {
+        Val::Num(n) => numeric_slot_index(n).map_or(Val::Nil, |index| Val::Num(index as f64)),
+        _ => key_val,
     };
+    let taint = state.gc.table_slot_taint(table_ref, key).map(str::to_owned);
 
     match taint {
         None => {
@@ -787,7 +772,9 @@ mod tests {
         let table_ref = state.gc.alloc_table(Table::new());
         let foo = string_val(&mut state, "foo");
         state.gc.set_table_slot_taint(table_ref, foo, "AddonA");
-        state.gc.set_table_slot_taint(table_ref, Val::Num(7.0), "AddonB");
+        state
+            .gc
+            .set_table_slot_taint(table_ref, Val::Num(7.0), "AddonB");
         set_args(&mut state, &[Val::Table(table_ref), foo]);
         let result_start = state.top;
         assert_eq!(

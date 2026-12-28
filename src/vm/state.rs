@@ -35,7 +35,7 @@ use super::gc::arena::{Arena, GcRef};
 use super::gc::trace::Trace;
 use super::metatable::{NUM_TYPE_TAGS, TM_N, TM_NAMES, type_tag};
 use super::string::{IdentityHasher, LuaString, StaticInternCache, StringTable};
-use super::table::Table;
+use super::table::{SlotKey, Table};
 use super::value::{Userdata, Val};
 use crate::api::{LuaApi, LuaApiMut};
 use std::collections::HashMap;
@@ -347,40 +347,44 @@ impl Gc {
     /// Returns the origin of a tainted string or integer table slot.
     pub fn table_slot_taint(&self, table: GcRef<Table>, key: Val) -> Option<&str> {
         let table = self.tables.get(table)?;
-        match key {
-            Val::Str(s) => table.get_slot_taint_str(self.string_arena.get(s)?.data()),
-            Val::Num(n) if (n as i64) as f64 == n => table.get_slot_taint_int(n as i64),
-            _ => None,
-        }
+        table.get_slot_taint(&SlotKey::from_lua(key, &self.string_arena)?)
     }
 
     /// Marks a string or integer table slot. Returns whether its storage grew.
     pub fn set_table_slot_taint(&mut self, table: GcRef<Table>, key: Val, name: &str) -> bool {
-        let Some(table) = self.tables.get_mut(table) else {
+        let Some(key) = SlotKey::from_lua(key, &self.string_arena) else {
             return false;
         };
-        let before = table.slot_taint_bytes();
-        match key {
-            Val::Str(s) => {
-                let Some(string) = self.string_arena.get(s) else {
-                    return false;
-                };
-                table.set_slot_taint_str(string.data(), name);
-            }
-            Val::Num(n) if (n as i64) as f64 == n => table.set_slot_taint_int(n as i64, name),
-            _ => return false,
+        let Some(target) = self.tables.get(table) else {
+            return false;
+        };
+        if target.get_slot_taint(&key) == Some(name) {
+            return false;
         }
-        let after = table.slot_taint_bytes();
+        let source = self.intern_string(name.as_bytes());
+        let source = self
+            .string_arena
+            .get(source)
+            .expect("interned taint origin")
+            .shared_data();
+        let target = self.tables.get_mut(table).expect("live tainted table");
+        let before = target.slot_taint_bytes();
+        target.set_slot_taint(key, source);
+        let after = target.slot_taint_bytes();
         self.gc_state.update_table_taint_bytes(before, after);
         after > before
     }
 
     /// Clears the taint on a string table slot.
     pub fn clear_table_slot_taint(&mut self, table: GcRef<Table>, key: &[u8]) {
+        let string = self.intern_string(key);
+        let key =
+            SlotKey::from_lua(Val::Str(string), &self.string_arena).expect("interned taint key");
         if let Some(table) = self.tables.get_mut(table) {
             let before = table.slot_taint_bytes();
-            table.clear_slot_taint_str(key);
-            self.gc_state.update_table_taint_bytes(before, table.slot_taint_bytes());
+            table.clear_slot_taint(&key);
+            self.gc_state
+                .update_table_taint_bytes(before, table.slot_taint_bytes());
         }
     }
 

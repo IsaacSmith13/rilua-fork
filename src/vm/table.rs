@@ -22,9 +22,10 @@ use crate::error::{LuaError, LuaResult, RuntimeError};
 
 use super::gc::arena::{Arena, GcRef};
 use super::gc::trace::Trace;
-use super::string::LuaString;
+use super::string::{LuaString, StringData};
 use super::value::Val;
 mod slot_taint;
+pub(crate) use slot_taint::SlotKey;
 use slot_taint::SlotTaint;
 
 // ---------------------------------------------------------------------------
@@ -263,7 +264,9 @@ impl Table {
     }
 
     pub(crate) fn slot_taint_bytes(&self) -> usize {
-        self.slot_taint.as_deref().map_or(0, SlotTaint::allocated_bytes)
+        self.slot_taint
+            .as_deref()
+            .map_or(0, SlotTaint::allocated_bytes)
     }
 
     /// Returns the size of the hash part (always a power of 2, or 0).
@@ -300,39 +303,27 @@ impl Table {
         self.backing = backing;
     }
 
-    /// Get the taint tag for a string key, if any.
-    pub fn get_slot_taint_str(&self, key: &[u8]) -> Option<&str> {
-        let slots = self.slot_taint.as_ref()?;
-        slots.source(*slots.strings.get(key)?)
+    /// Get the origin of a tainted slot.
+    pub(crate) fn get_slot_taint(&self, key: &SlotKey) -> Option<&str> {
+        self.slot_taint.as_ref()?.get(key)
     }
 
-    /// Get the taint tag for an integer key, if any.
-    pub fn get_slot_taint_int(&self, key: i64) -> Option<&str> {
-        let slots = self.slot_taint.as_ref()?;
-        slots.source(*slots.integers.get(&key)?)
+    /// Store the origin of a tainted slot.
+    pub(crate) fn set_slot_taint(&mut self, key: SlotKey, source: StringData) {
+        match self.slot_taint.as_mut() {
+            Some(slots) => slots.set(key, source),
+            None => self.slot_taint = Some(Box::new(SlotTaint::One(key, source))),
+        }
     }
 
-    /// Set the taint tag for a string key.
-    pub(crate) fn set_slot_taint_str(&mut self, key: &[u8], taint: &str) {
-        self.slot_taint
-            .get_or_insert_with(Box::default)
-            .set_string(key, taint);
-    }
-
-    /// Set the taint tag for an integer key.
-    pub(crate) fn set_slot_taint_int(&mut self, key: i64, taint: &str) {
-        self.slot_taint
-            .get_or_insert_with(Box::default)
-            .set_integer(key, taint);
-    }
-
-    /// Clear the taint tag for a string key (mark as secure).
-    pub(crate) fn clear_slot_taint_str(&mut self, key: &[u8]) {
-        if let Some(slots) = self.slot_taint.as_mut() {
-            slots.clear_string(key);
-            if slots.strings.is_empty() && slots.integers.is_empty() {
-                self.slot_taint = None;
-            }
+    /// Clear the taint on a slot, dropping empty taint storage.
+    pub(crate) fn clear_slot_taint(&mut self, key: &SlotKey) {
+        if self
+            .slot_taint
+            .as_mut()
+            .is_some_and(|slots| slots.clear(key))
+        {
+            self.slot_taint = None;
         }
     }
 
