@@ -691,9 +691,7 @@ impl Compiler {
 
     /// Frees a register if it's a temporary (not a local variable).
     ///
-    /// Matches PUC-Rio `freereg` in `lcode.c`: only decrements `freereg`
-    /// when `reg` is the top temporary register. If `reg` is below `freereg`
-    /// it is silently ignored (the register is already effectively free).
+    /// Only the top temporary register can be released.
     pub(crate) fn free_reg(&mut self, reg: u32) {
         let fs = self.fs();
         if reg >= u32::from(fs.num_active_vars) && !is_k(reg) {
@@ -1497,6 +1495,7 @@ impl Compiler {
         let (b, c) = if op == OpCode::Unm || op == OpCode::Not || op == OpCode::Len {
             // Unary ops: B = operand, C = 0
             let b = self.exp2anyreg(e1, line)?;
+            self.free_reg(b);
             (b, 0)
         } else if op == OpCode::Concat {
             let b = e1.info as u32;
@@ -1508,12 +1507,12 @@ impl Compiler {
             // Binary ops: both can be RK
             let c = self.exp2rk(e2, line)?;
             let b = self.exp2rk(e1, line)?;
+            // A deferred left numeral can spill after the right operand.
+            // Release temporary registers from the top of the stack down.
+            self.free_reg(b.max(c));
+            self.free_reg(b.min(c));
             (b, c)
         };
-        if op != OpCode::Concat {
-            self.free_expr(e2);
-            self.free_expr(e1);
-        }
         e1.info = self.emit_abc(op, 0, b, c, line) as i32;
         e1.kind = ExprKind::Relocable;
         Ok(())
@@ -1570,13 +1569,21 @@ impl Compiler {
             super::ast::BinOp::Concat => {
                 self.exp2nextreg(e, line)?;
             }
-            _ => {
-                // Arithmetic and comparisons: use RK form.
-                // Skip for pure numerals (no jumps) -- they're already optimal.
-                // Matches PUC-Rio's `if (!isnumeral(v)) luaK_exp2RK(fs, v)`.
+            super::ast::BinOp::Add
+            | super::ast::BinOp::Sub
+            | super::ast::BinOp::Mul
+            | super::ast::BinOp::Div
+            | super::ast::BinOp::Mod
+            | super::ast::BinOp::Pow => {
+                // Leave numerals available for constant folding.
                 if !e.is_numeral() {
                     self.exp2rk(e, line)?;
                 }
+            }
+            _ => {
+                // A comparison's left operand must be available on every
+                // path through the right operand, including short circuits.
+                self.exp2rk(e, line)?;
             }
         }
         Ok(())
