@@ -1988,15 +1988,15 @@ fn os_execute_no_args() {
 }
 
 #[test]
-fn os_execute_true_command() {
-    let (stdout, _, code) = run_rilua("print(os.execute('true'))");
+fn os_execute_successful_command() {
+    let (stdout, _, code) = run_rilua("print(os.execute('exit 0'))");
     assert_eq!(code, 0);
     assert_eq!(stdout.trim(), "0");
 }
 
 #[test]
-fn os_execute_false_command() {
-    let (stdout, _, code) = run_rilua("local r = os.execute('false') assert(r ~= 0) print('ok')");
+fn os_execute_failing_command() {
+    let (stdout, _, code) = run_rilua("local r = os.execute('exit 1') assert(r ~= 0) print('ok')");
     assert_eq!(code, 0);
     assert_eq!(stdout.trim(), "ok");
 }
@@ -2048,14 +2048,14 @@ fn os_tmpname_returns_string() {
 }
 
 #[test]
-fn os_tmpname_starts_with_slash() {
+fn os_tmpname_is_absolute() {
     let (stdout, _, code) = run_rilua(
         "local name = os.tmpname() \
-         print(name:sub(1,1)) \
+         print(name) \
          os.remove(name)",
     );
     assert_eq!(code, 0);
-    assert_eq!(stdout.trim(), "/");
+    assert!(std::path::Path::new(stdout.trim_end()).is_absolute());
 }
 
 #[test]
@@ -2206,7 +2206,7 @@ fn io_open_nonexistent() {
 fn io_write_string() {
     let (stdout, _, code) = run_rilua("io.write('hello') io.write(' world\\n')");
     assert_eq!(code, 0);
-    assert_eq!(stdout, "hello world\n");
+    assert_eq!(stdout.replace("\r\n", "\n"), "hello world\n");
 }
 
 #[test]
@@ -2448,7 +2448,7 @@ fn io_close_returns_true() {
 fn io_flush_default() {
     let (stdout, _, code) = run_rilua("io.write('hello') io.flush() io.write(' world\\n')");
     assert_eq!(code, 0);
-    assert_eq!(stdout, "hello world\n");
+    assert_eq!(stdout.replace("\r\n", "\n"), "hello world\n");
 }
 
 #[test]
@@ -4168,24 +4168,33 @@ fn binary_loadfile() {
     let path_str = path.to_str().expect("temp path should be valid utf-8");
 
     // First: produce binary with rilua
-    let (_stdout, stderr, code) = run_rilua(&format!(
-        r#"
+    let env = [("RILUA_TEST_BINARY", path_str)];
+    let (_stdout, stderr, code) = run_rilua_env(
+        &[
+            "-e",
+            r#"
         local f = assert(loadstring("return 'from binary'"))
         local s = string.dump(f)
-        local fh = assert(io.open("{path_str}", "wb"))
+        local fh = assert(io.open(os.getenv("RILUA_TEST_BINARY"), "wb"))
         fh:write(s)
         fh:close()
-        "#
-    ));
+        "#,
+        ],
+        &env,
+    );
     assert_eq!(code, 0, "dump stderr: {stderr}");
 
     // Then: load the binary file
-    let (stdout, stderr, code) = run_rilua(&format!(
-        r#"
-        local f = assert(loadfile("{path_str}"))
+    let (stdout, stderr, code) = run_rilua_env(
+        &[
+            "-e",
+            r#"
+        local f = assert(loadfile(os.getenv("RILUA_TEST_BINARY")))
         print(f())
-        "#
-    ));
+        "#,
+        ],
+        &env,
+    );
     assert_eq!(code, 0, "load stderr: {stderr}");
     assert_eq!(stdout, "from binary\n");
 

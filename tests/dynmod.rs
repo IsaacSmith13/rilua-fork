@@ -8,7 +8,7 @@
 #![cfg(feature = "dynmod")]
 #![allow(clippy::expect_used)]
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use rilua::LuaApiMut;
@@ -43,17 +43,26 @@ fn build_example_module() -> PathBuf {
     module_dir.join("target/debug").join(lib_name)
 }
 
+fn lua_with_library_path(path: &Path) -> rilua::Lua {
+    let mut lua = rilua::Lua::new().expect("failed to create Lua state");
+    lua.set_global(
+        "TEST_LIBRARY_PATH",
+        path.to_str().expect("UTF-8 library path"),
+    )
+    .expect("set test library path");
+    lua
+}
+
 #[test]
 fn loadlib_opens_valid_module() {
     let lib_path = build_example_module();
     assert!(lib_path.exists(), "built library not found: {lib_path:?}");
 
-    let mut lua = rilua::Lua::new().expect("failed to create Lua state");
+    let mut lua = lua_with_library_path(&lib_path);
 
     // Use package.loadlib to load the entry point.
-    let code = format!(
-        r#"
-        local f, err, kind = package.loadlib("{}", "rilua_open_hello")
+    let code = r#"
+        local f, err, kind = package.loadlib(TEST_LIBRARY_PATH, "rilua_open_hello")
         if not f then
             error("loadlib failed: " .. tostring(err) .. " (" .. tostring(kind) .. ")")
         end
@@ -63,11 +72,9 @@ fn loadlib_opens_valid_module() {
         local greeting = mod.greet("Lua")
         assert(greeting == "Hello, Lua!", "bad greeting: " .. tostring(greeting))
         RESULT = greeting
-        "#,
-        lib_path.display()
-    );
+    "#;
 
-    lua.exec(&code).expect("loadlib test failed");
+    lua.exec(code).expect("loadlib test failed");
 
     let result: String = lua.global("RESULT").expect("RESULT not set");
     assert_eq!(result, "Hello, Lua!");
@@ -77,18 +84,15 @@ fn loadlib_opens_valid_module() {
 fn loadlib_greet_default() {
     let lib_path = build_example_module();
 
-    let mut lua = rilua::Lua::new().expect("failed to create Lua state");
+    let mut lua = lua_with_library_path(&lib_path);
 
-    let code = format!(
-        r#"
-        local f = package.loadlib("{}", "rilua_open_hello")
+    let code = r#"
+        local f = package.loadlib(TEST_LIBRARY_PATH, "rilua_open_hello")
         local mod = f()
         RESULT = mod.greet()
-        "#,
-        lib_path.display()
-    );
+    "#;
 
-    lua.exec(&code).expect("greet default test failed");
+    lua.exec(code).expect("greet default test failed");
 
     let result: String = lua.global("RESULT").expect("RESULT not set");
     assert_eq!(result, "Hello, world!");
@@ -98,19 +102,16 @@ fn loadlib_greet_default() {
 fn loadlib_bad_symbol_returns_init_error() {
     let lib_path = build_example_module();
 
-    let mut lua = rilua::Lua::new().expect("failed to create Lua state");
+    let mut lua = lua_with_library_path(&lib_path);
 
-    let code = format!(
-        r#"
-        local f, err, kind = package.loadlib("{}", "nonexistent_symbol")
+    let code = r#"
+        local f, err, kind = package.loadlib(TEST_LIBRARY_PATH, "nonexistent_symbol")
         assert(f == nil, "expected nil function")
         assert(kind == "init", "expected 'init' error, got: " .. tostring(kind))
         RESULT = kind
-        "#,
-        lib_path.display()
-    );
+    "#;
 
-    lua.exec(&code).expect("bad symbol test failed");
+    lua.exec(code).expect("bad symbol test failed");
 
     let result: String = lua.global("RESULT").expect("RESULT not set");
     assert_eq!(result, "init");
@@ -136,25 +137,22 @@ fn loadlib_nonexistent_file_returns_open_error() {
 #[test]
 fn require_native_module_via_cpath() {
     let lib_path = build_example_module();
-    let lib_dir = lib_path.parent().expect("no parent directory");
-
-    let mut lua = rilua::Lua::new().expect("failed to create Lua state");
-
-    // Set package.cpath to point at the built library directory.
-    // The module name is "hello", the file is "libhello.so".
-    // We need a cpath template that matches: "./lib?.so"
-    let cpath = format!("{}/lib?.so", lib_dir.display());
-    let setup = format!(
-        r#"
-        package.cpath = "{cpath}"
+    let filename = lib_path
+        .file_name()
+        .expect("library basename")
+        .to_str()
+        .expect("UTF-8 library basename");
+    let cpath = lib_path.with_file_name(filename.replacen("hello", "?", 1));
+    let mut lua = lua_with_library_path(&cpath);
+    let setup = r#"
+        package.cpath = TEST_LIBRARY_PATH
         local hello = require("hello")
         assert(type(hello) == "table", "expected table from require")
         assert(hello.VERSION == "0.1.0", "bad VERSION")
         RESULT = hello.greet("require")
-        "#
-    );
+    "#;
 
-    lua.exec(&setup).expect("require native module failed");
+    lua.exec(setup).expect("require native module failed");
 
     let result: String = lua.global("RESULT").expect("RESULT not set");
     assert_eq!(result, "Hello, require!");
@@ -164,18 +162,15 @@ fn require_native_module_via_cpath() {
 fn gc_collects_loaded_library() {
     let lib_path = build_example_module();
 
-    let mut lua = rilua::Lua::new().expect("failed to create Lua state");
+    let mut lua = lua_with_library_path(&lib_path);
 
-    let code = format!(
-        r#"
-        local f = package.loadlib("{}", "rilua_open_hello")
+    let code = r#"
+        local f = package.loadlib(TEST_LIBRARY_PATH, "rilua_open_hello")
         local mod = f()
         RESULT = mod.greet("gc")
-        "#,
-        lib_path.display()
-    );
+    "#;
 
-    lua.exec(&code).expect("gc test setup failed");
+    lua.exec(code).expect("gc test setup failed");
     let result: String = lua.global("RESULT").expect("RESULT not set");
     assert_eq!(result, "Hello, gc!");
 
