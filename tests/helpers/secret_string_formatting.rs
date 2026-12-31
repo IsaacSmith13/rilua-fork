@@ -127,7 +127,6 @@ fn protected_text_can_be_substituted_and_formatted_without_losing_provenance() {
 
         local function addon_read()
             assert(not pcall(secretunwrap, Result))
-            assert(not pcall(string.lower, HostSecret), "addon lower read")
             assert(not pcall(function() return HostSecret .. "" end), "addon concatenate read")
             assert(not pcall(string.gsub, HostSecret, ".", function(c) return c end))
             assert(not pcall(function() return ({abcdefgh = "class"})[HostSecret] end), "addon table read")

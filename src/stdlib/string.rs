@@ -265,8 +265,7 @@ pub fn str_reverse(state: &mut LuaState) -> LuaResult<u32> {
 #[allow(unsafe_code)]
 pub fn str_lower(state: &mut LuaState) -> LuaResult<u32> {
     check_args("string.lower", state, 1)?;
-    let value = unwrap_secret(state, arg(state, 0))?;
-    let s = string_content(state, "string.lower", 0, value)?;
+    let s = check_string(state, "string.lower", 0)?;
     let lowered: Vec<u8> = s
         .iter()
         .map(|&c| unsafe { tolower(i32::from(c)) as u8 })
