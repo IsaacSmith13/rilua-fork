@@ -3,7 +3,10 @@
 //! Reference: `lstrlib.c` in PUC-Rio Lua 5.1.1.
 
 use crate::error::{LuaError, LuaResult, RuntimeError};
-use crate::table_security::{BOOLEAN_TEST, checked_truthiness, is_secret_value};
+use crate::table_security::{
+    BOOLEAN_TEST, checked_truthiness, is_secret_value, unwrap_secret, wrap_host_secret_number,
+    wrap_secret,
+};
 use crate::vm::state::LuaState;
 use crate::vm::string::{LuaString, StringData};
 use crate::vm::value::{Userdata, Val};
@@ -45,8 +48,11 @@ fn check_args(name: &str, state: &LuaState, min: usize) -> LuaResult<()> {
 
 /// Extracts a string argument's content without copying it.
 fn check_string(state: &LuaState, name: &str, n: usize) -> LuaResult<StringData> {
-    let val = arg(state, n);
-    match val {
+    string_content(state, name, n, arg(state, n))
+}
+
+fn string_content(state: &LuaState, name: &str, n: usize, value: Val) -> LuaResult<StringData> {
+    match value {
         Val::Str(r) => state
             .gc
             .string_arena
@@ -55,7 +61,7 @@ fn check_string(state: &LuaState, name: &str, n: usize) -> LuaResult<StringData>
             .ok_or_else(|| bad_argument(name, n + 1, "string expected")),
         Val::Num(_) => {
             // Lua coerces numbers to strings for string functions.
-            Ok(format!("{val}").into_bytes().into())
+            Ok(format!("{value}").into_bytes().into())
         }
         _ => Err(bad_argument(name, n + 1, "string expected")),
     }
@@ -259,7 +265,8 @@ pub fn str_reverse(state: &mut LuaState) -> LuaResult<u32> {
 #[allow(unsafe_code)]
 pub fn str_lower(state: &mut LuaState) -> LuaResult<u32> {
     check_args("string.lower", state, 1)?;
-    let s = check_string(state, "string.lower", 0)?;
+    let value = unwrap_secret(state, arg(state, 0))?;
+    let s = string_content(state, "string.lower", 0, value)?;
     let lowered: Vec<u8> = s
         .iter()
         .map(|&c| unsafe { tolower(i32::from(c)) as u8 })
@@ -303,7 +310,8 @@ const LUA_MAXCAPTURES: usize = 32;
 /// Reference: `str_format` in `lstrlib.c`.
 pub fn str_format(state: &mut LuaState) -> LuaResult<u32> {
     check_args("string.format", state, 1)?;
-    let fmt = check_string(state, "string.format", 0)?;
+    let template = unwrap_secret(state, arg(state, 0))?;
+    let fmt = string_content(state, "string.format", 0, template)?;
     let secret_result = (0..nargs(state)).any(|index| is_secret_value(state, arg(state, index)));
     let mut result = Vec::new();
     let mut arg_idx = 1usize; // Next argument index (0 = format string itself).
@@ -1773,9 +1781,22 @@ fn gmatch_aux(state: &mut LuaState) -> LuaResult<u32> {
 /// `repl` can be a string, table, or function.
 pub fn str_gsub(state: &mut LuaState) -> LuaResult<u32> {
     check_args("string.gsub", state, 3)?;
-    let s = check_string(state, "string.gsub", 0)?;
-    let pat = check_string(state, "string.gsub", 1)?;
-    let repl_val = arg(state, 2);
+    let subject = arg(state, 0);
+    let pattern = arg(state, 1);
+    let replacement = arg(state, 2);
+    let secret = [subject, pattern, replacement]
+        .iter()
+        .any(|value| is_secret_value(state, *value));
+    let s = string_content(state, "string.gsub", 0, unwrap_secret(state, subject)?)?;
+    let pat = string_content(state, "string.gsub", 1, unwrap_secret(state, pattern)?)?;
+    let repl_val = unwrap_secret(state, replacement)?;
+    if secret && !matches!(repl_val, Val::Str(_) | Val::Num(_)) {
+        return Err(bad_argument(
+            "string.gsub",
+            3,
+            "secret substitution requires a string replacement",
+        ));
+    }
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let max_replacements = opt_int(state, "string.gsub", 3, i64::MAX)?.max(0) as usize;
 
@@ -1824,10 +1845,21 @@ pub fn str_gsub(state: &mut LuaState) -> LuaResult<u32> {
         result.extend_from_slice(&s[pos..]);
     }
 
-    let r = state.gc.intern_string(&result);
-    state.push(Val::Str(r));
+    let value = Val::Str(state.gc.intern_string(&result));
+    let value = if secret {
+        wrap_secret(state, value)?
+    } else {
+        value
+    };
+    state.push(value);
     #[allow(clippy::cast_precision_loss)]
-    state.push(Val::Num(count as f64));
+    let count = count as f64;
+    let count = if secret {
+        wrap_host_secret_number(state, count)
+    } else {
+        Val::Num(count)
+    };
+    state.push(count);
     Ok(2)
 }
 

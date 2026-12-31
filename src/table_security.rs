@@ -305,6 +305,25 @@ pub fn wrap_host_secret_string(state: &mut LuaState, value: &str) -> Val {
     Val::Userdata(state.gc.alloc_userdata(Userdata::secret(payload)))
 }
 
+/// Inspect a secret string in trusted Rust without exposing its bytes to Lua.
+pub fn inspect_host_secret_string<T>(
+    state: &LuaState,
+    value: Val,
+    inspect: impl FnOnce(&[u8]) -> LuaResult<T>,
+) -> LuaResult<T> {
+    let string = match secret_payload(state, value) {
+        Some(Val::Str(string)) => string,
+        _ => return Err(runtime_error("secret string expected")),
+    };
+    let bytes = state
+        .gc
+        .string_arena
+        .get(string)
+        .ok_or_else(|| runtime_error("secret string has been collected"))?
+        .data();
+    inspect(bytes)
+}
+
 /// Transform an authentic secret string using trusted host code.
 ///
 /// Allowed even for a tainted or access-revoked caller. Never passes plaintext to a Lua callback.
@@ -317,28 +336,9 @@ pub fn transform_host_secret_string(
     value: Val,
     transform: impl FnOnce(&[u8]) -> LuaResult<Vec<u8>>,
 ) -> LuaResult<Val> {
-    let Val::Userdata(reference) = value else {
-        return Err(runtime_error("secret string expected"));
-    };
-    let Some(Val::Str(string)) = state
-        .gc
-        .userdata
-        .get(reference)
-        .and_then(Userdata::secret_value)
-    else {
-        return Err(runtime_error("secret string expected"));
-    };
-    let bytes = state
-        .gc
-        .string_arena
-        .get(string)
-        .ok_or_else(|| runtime_error("secret string has been collected"))?
-        .data();
-    let output = transform(bytes)?;
+    let output = inspect_host_secret_string(state, value, transform)?;
     let payload = Val::Str(state.gc.intern_string(&output));
-    Ok(Val::Userdata(
-        state.gc.alloc_userdata(Userdata::secret(payload)),
-    ))
+    wrap_secret(state, payload)
 }
 
 /// Operation words for the client's secret-value formatter (S9 §11).
@@ -419,6 +419,52 @@ fn unwrap_secret_operand(
     Ok(payload)
 }
 
+/// Resolve a protected string lookup key while retaining the original key for metamethods.
+pub(crate) fn checked_string_key(state: &LuaState, key: Val) -> LuaResult<Val> {
+    if matches!(secret_payload(state, key), Some(Val::Str(_))) {
+        return unwrap_secret_operand(state, key, INDEX, None);
+    }
+    Ok(key)
+}
+
+/// Resolve secret string concatenation without invoking Lua with any plaintext.
+pub(crate) fn concat_secret_strings(
+    state: &mut LuaState,
+    lhs: Val,
+    rhs: Val,
+) -> LuaResult<Option<Val>> {
+    let lhs_payload = secret_payload(state, lhs);
+    let rhs_payload = secret_payload(state, rhs);
+    if lhs_payload.is_none() && rhs_payload.is_none() {
+        return Ok(None);
+    }
+    if [lhs_payload, rhs_payload]
+        .into_iter()
+        .flatten()
+        .any(|value| !matches!(value, Val::Str(_)))
+    {
+        return Ok(None);
+    }
+    if !can_access_secrets(state) {
+        let value = if lhs_payload.is_some() { lhs } else { rhs };
+        return Err(secret_violation(state, "concatenate", value, None));
+    }
+    let mut bytes = Vec::new();
+    for value in [lhs_payload.unwrap_or(lhs), rhs_payload.unwrap_or(rhs)] {
+        match value {
+            Val::Str(string) => {
+                if let Some(string) = state.gc.string_arena.get(string) {
+                    bytes.extend_from_slice(string.data());
+                }
+            }
+            Val::Num(number) => crate::vm::value::append_lua_number_bytes(&mut bytes, number),
+            _ => return Ok(None),
+        }
+    }
+    let output = Val::Str(state.gc.intern_string(&bytes));
+    Ok(Some(wrap_secret(state, output)?))
+}
+
 /// Return a secret boolean's payload through the secure-caller guard.
 /// Non-boolean secret wrappers and ordinary Lua values keep their original behavior.
 fn checked_secret_bool(
@@ -447,13 +493,25 @@ pub(crate) fn checked_truthiness(
     Ok(checked_secret_bool(state, value, op, site)?.unwrap_or_else(|| value.is_truthy()))
 }
 
-/// Compare wrapped booleans and nil before userdata identity reveals a secret.
+/// Compare protected primitive values under the caller's secret-access guard.
 /// `None` delegates other values to the existing raw/metamethod path.
 pub(crate) fn checked_secret_equality(
     state: &LuaState,
     (left, left_site): (Val, Option<OperandSite<'_>>),
     (right, right_site): (Val, Option<OperandSite<'_>>),
 ) -> LuaResult<Option<bool>> {
+    if matches!(secret_payload(state, left), Some(Val::Str(_)))
+        || matches!(secret_payload(state, right), Some(Val::Str(_)))
+    {
+        let left = unwrap_secret_operand(state, left, COMPARE, left_site)?;
+        let right = unwrap_secret_operand(state, right, COMPARE, right_site)?;
+        return Ok(Some(crate::vm::metatable::val_raw_equal(
+            left,
+            right,
+            &state.gc.tables,
+            &state.gc.string_arena,
+        )));
+    }
     let left_bool = checked_secret_bool(state, left, COMPARE, left_site)?;
     let right_bool = checked_secret_bool(state, right, COMPARE, right_site)?;
     if left_bool.is_none() && right_bool.is_none() {

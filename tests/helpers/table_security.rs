@@ -103,9 +103,9 @@ fn host_secret_number_and_string_preserve_taint_and_payload_guards() {
         assert(secretunwrap(number) == 3 and secretunwrap(text) == '1.5%')
         assert(getmetatable(text) == nil and debug.getmetatable(text) == nil)
         assert(not pcall(getfenv, text))
-        assert(text ~= '1.5%')
         assert(not string.find(tostring(text), '1.5%', 1, true))
-        assert(not pcall(function() return text .. '' end))
+        local joined = text .. ''
+        assert(issecretvalue(joined) and secretunwrap(joined) == '1.5%')
         assert(not pcall(string.len, text))
         collectgarbage('collect')
         collectgarbage('collect')
@@ -328,7 +328,7 @@ fn secret_boolean_stdlib_truth_checks_guard_tainted_callers() {
         assert(not pcall(call_tainted, function() return require('host-secret-false') end))
         assert(({} or false) ~= false)
         local opaque = secretwrap('opaque')
-        assert(opaque and opaque == opaque and opaque ~= 'opaque')
+        assert(opaque and opaque == opaque and opaque ~= 'different')
         local plain = newproxy(true)
         assert(plain and not (plain == false))
     "#,

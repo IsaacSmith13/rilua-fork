@@ -110,3 +110,33 @@ fn secret_format_inferred_tainted_operation_preserves_guards_and_stack_taint() {
     .unwrap();
     assert_payload(&mut lua, "Result", b"abcdefgh/abcdefgh");
 }
+
+#[test]
+fn protected_text_can_be_substituted_and_formatted_without_losing_provenance() {
+    let mut lua = fixture();
+    lua.exec(
+        r#"
+        local template, replacements = string.gsub(HostSecret .. " 50%", "%%", "%%%%")
+        assert(issecretvalue(template) and issecretvalue(replacements))
+        assert(secretunwrap(replacements) == 1)
+
+        local fragments = table.concat({"protected", HostSecret}, ":")
+        Result = string.format("%s " .. template, fragments)
+        assert(({abcdefgh = "class"})[HostSecret] == "class", "trusted class lookup")
+        assert(HostSecret == "abcdefgh", "trusted comparison")
+
+        local function addon_read()
+            assert(not pcall(secretunwrap, Result))
+            assert(not pcall(string.lower, HostSecret), "addon lower read")
+            assert(not pcall(function() return HostSecret .. "" end), "addon concatenate read")
+            assert(not pcall(string.gsub, HostSecret, ".", function(c) return c end))
+            assert(not pcall(function() return ({abcdefgh = "class"})[HostSecret] end), "addon table read")
+            assert(not pcall(function() return HostSecret == "abcdefgh" end))
+        end
+        debug.setobjecttaint(addon_read, "ChatAddon")
+        addon_read()
+    "#,
+    )
+    .unwrap();
+    assert_payload(&mut lua, "Result", b"protected:abcdefgh abcdefgh 50%");
+}

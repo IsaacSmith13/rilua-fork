@@ -233,7 +233,9 @@ pub fn tab_concat(state: &mut LuaState) -> LuaResult<u32> {
     let tref = check_table(state, "concat", 0)?;
 
     // sep (default "")
-    let sep = match arg(state, 1) {
+    let separator = arg(state, 1);
+    let mut secret = crate::table_security::is_secret_value(state, separator);
+    let sep = match crate::table_security::unwrap_secret(state, separator)? {
         Val::Nil => Vec::new(),
         Val::Str(r) => state
             .gc
@@ -269,7 +271,8 @@ pub fn tab_concat(state: &mut LuaState) -> LuaResult<u32> {
             result.extend_from_slice(&sep);
         }
         let val = get_raw(state, tref, idx)?;
-        match val {
+        secret |= crate::table_security::is_secret_value(state, val);
+        match crate::table_security::unwrap_secret(state, val)? {
             Val::Str(r) => {
                 let data = state
                     .gc
@@ -290,7 +293,11 @@ pub fn tab_concat(state: &mut LuaState) -> LuaResult<u32> {
     }
 
     let str_ref = state.gc.intern_string(&result);
-    state.stack_set(state.base, Val::Str(str_ref));
+    let mut value = Val::Str(str_ref);
+    if secret {
+        value = crate::table_security::wrap_secret(state, value)?;
+    }
+    state.stack_set(state.base, value);
     state.top = state.base + 1;
     Ok(1)
 }

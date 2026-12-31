@@ -194,6 +194,10 @@ fn try_plain_table_get_ref(
     key: Val,
     result_reg: usize,
 ) -> bool {
+    // Protected keys need the common lookup path even when the table has no metatable.
+    if is_secret_value(state, key) {
+        return false;
+    }
     if crate::table_security::check_table_access(state, table_ref, Some(key), TableAccess::Index)
         .is_err()
     {

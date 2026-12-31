@@ -208,7 +208,11 @@ pub(super) fn vm_concat(
                 proto,
                 pc,
             };
-            concat_via_metamethod(state, lhs, rhs, top - 2, &error_context)?;
+            if let Some(result) = crate::table_security::concat_secret_strings(state, lhs, rhs)? {
+                state.stack_set(top - 2, result);
+            } else {
+                concat_via_metamethod(state, lhs, rhs, top - 2, &error_context)?;
+            }
             total -= 1;
             last -= 1;
             continue;
@@ -454,18 +458,18 @@ pub(crate) fn propagate_slot_read_taint(state: &mut LuaState, table_ref: GcRef<T
         let taint = taint.to_string();
         let ci = state.ci;
         let key_text = match key {
-            Val::Str(r) => state
-                .gc
-                .string_arena
-                .get(r)
-                .map_or_else(String::new, |s| String::from_utf8_lossy(s.data()).into_owned()),
+            Val::Str(r) => state.gc.string_arena.get(r).map_or_else(String::new, |s| {
+                String::from_utf8_lossy(s.data()).into_owned()
+            }),
             Val::Num(n) => n.to_string(),
             _ => String::new(),
         };
         let place = crate::stdlib::debug::frame_place(state, ci);
         let frame = &mut state.call_stack[ci];
         frame.taint = Some(taint.clone());
-        frame.taint_read = Some(format!("read of '{key_text}' written by {taint} at {place}"));
+        frame.taint_read = Some(format!(
+            "read of '{key_text}' written by {taint} at {place}"
+        ));
     }
 }
 
@@ -503,7 +507,8 @@ pub(super) fn vm_gettable(
     state.with_gettable_provenance(origin, |state| {
         let mut current = t;
         let mut contents_secret = false;
-        let resolved_key = resolve_gettable_key(key, &state.gc);
+        let lookup_key = crate::table_security::checked_string_key(state, key)?;
+        let resolved_key = resolve_gettable_key(lookup_key, &state.gc);
         for step in 0..MAXTAGLOOP {
             // Only the syntactic operand has a variable name; __index hops do not.
             let site = OperandSite {
@@ -519,6 +524,7 @@ pub(super) fn vm_gettable(
                 state,
                 current,
                 key,
+                lookup_key,
                 resolved_key,
                 result_reg,
                 proto,
@@ -552,6 +558,7 @@ fn gettable_step(
     state: &mut LuaState,
     current: Val,
     key: Val,
+    lookup_key: Val,
     resolved_key: ResolvedGetKey,
     result_reg: usize,
     proto: &Proto,
@@ -560,9 +567,15 @@ fn gettable_step(
     obj_reg: Option<usize>,
 ) -> LuaResult<GettableStep> {
     match current {
-        Val::Table(table_ref) => {
-            handle_table_gettable(state, current, table_ref, key, resolved_key, result_reg)
-        }
+        Val::Table(table_ref) => handle_table_gettable(
+            state,
+            current,
+            table_ref,
+            key,
+            lookup_key,
+            resolved_key,
+            result_reg,
+        ),
         _ => handle_non_table_gettable(state, current, key, result_reg, proto, pc, base, obj_reg),
     }
 }
@@ -608,6 +621,7 @@ fn handle_table_gettable(
     current: Val,
     table_ref: GcRef<Table>,
     key: Val,
+    lookup_key: Val,
     resolved_key: ResolvedGetKey,
     result_reg: usize,
 ) -> LuaResult<GettableStep> {
@@ -620,7 +634,7 @@ fn handle_table_gettable(
     let result = gettable_fast_result(table, resolved_key, &state.gc.string_arena);
 
     if !result.is_nil() {
-        propagate_slot_read_taint(state, table_ref, key);
+        propagate_slot_read_taint(state, table_ref, lookup_key);
         state.stack_set(result_reg, result);
         return Ok(GettableStep::Done);
     }

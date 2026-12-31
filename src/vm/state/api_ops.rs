@@ -26,15 +26,20 @@ impl LuaState {
     fn resolve_gettable_chain(&mut self, t: Val, key: Val) -> LuaResult<Val> {
         let mut current = t;
         let mut contents_secret = false;
+        let lookup_key = crate::table_security::checked_string_key(self, key)?;
         for _ in 0..MAXTAGLOOP {
             current = checked_secret_table_read(self, current, None)?;
             if let Val::Table(table_ref) = current {
+                crate::table_security::check_table_access(
+                    self,
+                    table_ref,
+                    Some(key),
+                    crate::table_security::TableAccess::Index,
+                )?;
                 contents_secret |= crate::table_security::table_wraps_contents(self, table_ref);
-                let result = self
-                    .gc
-                    .tables
-                    .get(table_ref)
-                    .map_or(Val::Nil, |table| table.get(key, &self.gc.string_arena));
+                let result = self.gc.tables.get(table_ref).map_or(Val::Nil, |table| {
+                    table.get(lookup_key, &self.gc.string_arena)
+                });
                 if !result.is_nil() {
                     return Ok(crate::table_security::wrap_contents_result(
                         self,
@@ -225,6 +230,11 @@ impl LuaState {
     }
 
     fn concat_via_metamethod(&mut self, top: usize, lhs: Val, rhs: Val) -> LuaResult<()> {
+        if let Some(result) = crate::table_security::concat_secret_strings(self, lhs, rhs)? {
+            self.stack_set(top - 2, result);
+            self.top = top - 1;
+            return Ok(());
+        }
         let Some(tm_val) =
             lookup_tm(self, lhs, TMS::Concat).or_else(|| lookup_tm(self, rhs, TMS::Concat))
         else {
