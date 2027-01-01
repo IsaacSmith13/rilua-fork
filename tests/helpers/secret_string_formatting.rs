@@ -1,5 +1,7 @@
 use rilua::api::state_is_secure;
-use rilua::table_security::{is_secret_value, unwrap_secret, wrap_host_secret_string};
+use rilua::table_security::{
+    is_secret_value, unwrap_secret, wrap_host_secret_number, wrap_host_secret_string,
+};
 use rilua::{Lua, LuaApiMut, Val};
 
 fn fixture() -> Lua {
@@ -138,4 +140,28 @@ fn protected_text_can_be_substituted_and_formatted_without_losing_provenance() {
     )
     .unwrap();
     assert_payload(&mut lua, "Result", b"protected:abcdefgh abcdefgh 50%");
+}
+
+#[test]
+fn tainted_code_formats_secret_numbers_into_secret_text() {
+    let mut lua = fixture();
+    let secret = wrap_host_secret_number(lua.state_mut(), 840.5);
+    lua.state_mut().push(secret);
+    lua.set_global_val("HostNumber", secret).unwrap();
+    lua.state_mut().pop();
+    lua.exec(
+        r#"
+        local function addon_format()
+            local result = string.format('%d/%.1f/%s/%7s', HostNumber, HostNumber, HostNumber, HostNumber)
+            assert(issecretvalue(result))
+            assert(not pcall(secretunwrap, result))
+            assert(debug.getstacktaint() == 'MeterAddon')
+            return result
+        end
+        debug.setobjecttaint(addon_format, 'MeterAddon')
+        Result = addon_format()
+    "#,
+    )
+    .unwrap();
+    assert_payload(&mut lua, "Result", b"840/840.5/840.5/840.5");
 }

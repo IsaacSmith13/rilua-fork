@@ -365,9 +365,14 @@ pub fn str_format(state: &mut LuaState) -> LuaResult<u32> {
         let spec = &fmt[spec_start..=i];
         i += 1;
 
+        // A secret argument formats from its payload; the whole result is
+        // secret (`secret_result`), so no payload reaches Lua.
+        let argument = arg(state, arg_idx);
+        let payload = secret_payload(state, argument);
+        let val = payload.unwrap_or(argument);
+
         match spec_char {
             b'd' | b'i' => {
-                let val = arg(state, arg_idx);
                 arg_idx += 1;
                 let n = coerce_to_number_err(state, val, "string.format", arg_idx)?;
                 #[allow(clippy::cast_possible_truncation)]
@@ -376,7 +381,6 @@ pub fn str_format(state: &mut LuaState) -> LuaResult<u32> {
                 result.extend_from_slice(formatted.as_bytes());
             }
             b'u' => {
-                let val = arg(state, arg_idx);
                 arg_idx += 1;
                 let n = coerce_to_number_err(state, val, "string.format", arg_idx)?;
                 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
@@ -385,7 +389,6 @@ pub fn str_format(state: &mut LuaState) -> LuaResult<u32> {
                 result.extend_from_slice(formatted.as_bytes());
             }
             b'o' => {
-                let val = arg(state, arg_idx);
                 arg_idx += 1;
                 let n = coerce_to_number_err(state, val, "string.format", arg_idx)?;
                 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
@@ -394,7 +397,6 @@ pub fn str_format(state: &mut LuaState) -> LuaResult<u32> {
                 result.extend_from_slice(formatted.as_bytes());
             }
             b'x' | b'X' => {
-                let val = arg(state, arg_idx);
                 arg_idx += 1;
                 let n = coerce_to_number_err(state, val, "string.format", arg_idx)?;
                 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
@@ -407,14 +409,12 @@ pub fn str_format(state: &mut LuaState) -> LuaResult<u32> {
                 result.extend_from_slice(formatted.as_bytes());
             }
             b'f' | b'e' | b'E' | b'g' | b'G' => {
-                let val = arg(state, arg_idx);
                 arg_idx += 1;
                 let n = coerce_to_number_err(state, val, "string.format", arg_idx)?;
                 let formatted = format_with_spec(spec, &FormatArg::Float(n));
                 result.extend_from_slice(formatted.as_bytes());
             }
             b'c' => {
-                let val = arg(state, arg_idx);
                 arg_idx += 1;
                 let n = coerce_to_number_err(state, val, "string.format", arg_idx)?;
                 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
@@ -422,11 +422,7 @@ pub fn str_format(state: &mut LuaState) -> LuaResult<u32> {
                 result.push(ch);
             }
             b's' => {
-                let val = arg(state, arg_idx);
                 arg_idx += 1;
-                if append_secret_format_string(state, val, &mut result, arg_idx)? {
-                    continue;
-                }
                 // Lua strings are byte arrays, not UTF-8. We must work
                 // with raw bytes to avoid replacing high bytes with the
                 // UTF-8 replacement character (U+FFFD).
@@ -447,14 +443,18 @@ pub fn str_format(state: &mut LuaState) -> LuaResult<u32> {
                     }
                     _ => format!("{val}").into_bytes().into(),
                 };
-                let formatted = format_string_with_spec_bytes(spec, &s_bytes);
-                result.extend_from_slice(&formatted);
+                // Secrets ignore width and precision.
+                if payload.is_some() {
+                    result.extend_from_slice(&s_bytes);
+                } else {
+                    let formatted = format_string_with_spec_bytes(spec, &s_bytes);
+                    result.extend_from_slice(&formatted);
+                }
             }
             b'q' => {
                 // %q: quoted string (adds quotes and escapes special chars).
-                let val = arg(state, arg_idx);
                 arg_idx += 1;
-                let Val::Str(r) = val else {
+                let Val::Str(r) = argument else {
                     return Err(bad_argument("string.format", arg_idx, "string expected"));
                 };
                 let s = state
@@ -501,42 +501,15 @@ pub fn str_format(state: &mut LuaState) -> LuaResult<u32> {
     Ok(1)
 }
 
-/// Opaque `%s` operation: copy VM-private string bytes without exposing a Lua
-/// payload. Secret strings ignore width and precision; the caller wraps the
-/// complete result. Tainted-call permission is inferred, not native-verified.
-fn append_secret_format_string(
-    state: &LuaState,
-    value: Val,
-    output: &mut Vec<u8>,
-    arg_index: usize,
-) -> LuaResult<bool> {
+fn secret_payload(state: &LuaState, value: Val) -> Option<Val> {
     let Val::Userdata(reference) = value else {
-        return Ok(false);
+        return None;
     };
-    let Some(payload) = state
+    state
         .gc
         .userdata
         .get(reference)
         .and_then(Userdata::secret_value)
-    else {
-        return Ok(false);
-    };
-    let Val::Str(reference) = payload else {
-        return Err(bad_argument(
-            "string.format",
-            arg_index,
-            "secret string expected",
-        ));
-    };
-    let string = state.gc.string_arena.get(reference).ok_or_else(|| {
-        bad_argument(
-            "string.format",
-            arg_index,
-            "secret string has been collected",
-        )
-    })?;
-    output.extend_from_slice(string.data());
-    Ok(true)
 }
 
 /// Coerce a value to f64 or return an error.
