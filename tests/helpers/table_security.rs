@@ -92,6 +92,14 @@ fn host_secret_number_and_string_preserve_taint_and_payload_guards() {
                 local ok, message = pcall(secretunwrap, value)
                 assert(not ok and string.find(message, 'untainted caller', 1, true))
             end
+            for _, compare in ipairs({
+                function() return number == 3 end,
+                function() return number ~= 3 end,
+                function() return number > 0 end,
+            }) do
+                local ok, message = pcall(compare)
+                assert(not ok and string.find(message, 'attempt to compare', 1, true), message)
+            end
             local wrappedNumber, wrappedText = secretwrap(3, '1.5%')
             assert(issecretvalue(wrappedNumber) and issecretvalue(wrappedText))
             assert(debug.getstacktaint() == 'TestAddon')
@@ -101,6 +109,7 @@ fn host_secret_number_and_string_preserve_taint_and_payload_guards() {
         assert(type(number) == 'userdata' and type(text) == 'userdata')
         assert(issecretvalue(number) and issecretvalue(text))
         assert(secretunwrap(number) == 3 and secretunwrap(text) == '1.5%')
+        assert(number == 3 and number ~= 4 and not (number == '3') and number ~= nil)
         assert(getmetatable(text) == nil and debug.getmetatable(text) == nil)
         assert(not pcall(getfenv, text))
         assert(not string.find(tostring(text), '1.5%', 1, true))
@@ -148,7 +157,7 @@ fn host_secret_booleans_keep_taint_and_secure_boolean_control_flow() {
         assert(issecretvalue(assert(yes)))
         assert(type(not no) == 'boolean' and type(no == false) == 'boolean')
         local number = secretwrap(0)
-        assert(number and number ~= 0 and not pcall(function() return number + 1 end))
+        assert(number and number == 0 and not pcall(function() return number + 1 end))
         assert(secretunwrap(number) == 0)
         collectgarbage('collect')
         assert(issecretvalue(no) and secretunwrap(no) == false)
@@ -170,7 +179,7 @@ fn secret_numbers_order_securely_without_exposing_other_operations() {
         assert(host_api_less(one, 2) and host_api_less(1, two))
         assert(host_api_less(one, two) and not host_api_less(two, one))
         assert(3 < 4 and 3 <= 3 and 4 > 3 and 4 >= 4)
-        assert(one ~= 1 and one ~= secretwrap(1))
+        assert(one == 1 and one == secretwrap(1) and one ~= two and one ~= 2)
         assert(not pcall(function() return one + 1 end))
         assert(not pcall(function() return one - 1 end))
         local opaque = secretwrap('1')

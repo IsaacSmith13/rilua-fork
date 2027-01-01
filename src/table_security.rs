@@ -500,8 +500,8 @@ pub(crate) fn checked_secret_equality(
     (left, left_site): (Val, Option<OperandSite<'_>>),
     (right, right_site): (Val, Option<OperandSite<'_>>),
 ) -> LuaResult<Option<bool>> {
-    if matches!(secret_payload(state, left), Some(Val::Str(_)))
-        || matches!(secret_payload(state, right), Some(Val::Str(_)))
+    if matches!(secret_payload(state, left), Some(Val::Str(_) | Val::Num(_)))
+        || matches!(secret_payload(state, right), Some(Val::Str(_) | Val::Num(_)))
     {
         let left = unwrap_secret_operand(state, left, COMPARE, left_site)?;
         let right = unwrap_secret_operand(state, right, COMPARE, right_site)?;
