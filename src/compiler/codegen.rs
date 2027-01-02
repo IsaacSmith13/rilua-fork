@@ -2711,6 +2711,9 @@ fn compile_expr(compiler: &mut Compiler, expr: &super::ast::Expr) -> LuaResult<E
             // exactly one value. Maps to PUC-Rio's luaK_dischargevars in
             // prefixexp which calls luaK_setoneret for VCALL/VVARARG.
             compiler.discharge_vars(&mut e, line);
+            if e.has_jumps() {
+                compiler.exp2anyreg(&mut e, line)?;
+            }
             Ok(e)
         }
     }

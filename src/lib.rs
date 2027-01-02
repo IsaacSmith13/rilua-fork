@@ -818,6 +818,15 @@ mod tests {
     }
 
     #[test]
+    fn lua_short_circuit_expressions_preserve_lua_values() -> LuaResult<()> {
+        let mut lua = Lua::new()?;
+        let func = lua.load("return (nil or 'Elixir of' or nil ~= nil) and true or false, ((1 or false) and true) or false")?;
+        let results = lua.call_function(&func, &[])?;
+        assert_eq!(results, vec![Val::Bool(true), Val::Bool(true)]);
+        Ok(())
+    }
+
+    #[test]
     fn lua_call_function_with_args() {
         let mut lua = Lua::new().ok().unwrap_or_else(Lua::new_empty);
         let func = lua.load("return select('#', ...)").ok();
